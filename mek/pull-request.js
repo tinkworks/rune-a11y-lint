@@ -1,4 +1,4 @@
-// What mek (tinkworks/mek) checks on a pull request to tinkworks/rune-a11y, beside .github/workflows/ci.yml.
+// What mek (tinkworks/mek) checks on a pull request to tinkworks/rune-a11y-lint, beside .github/workflows/ci.yml.
 // Shadow only: mek posts these checks and nothing requires them; ci.yml's checks stay the required
 // ones until mek can run the jobs that need a machine (tinkworks/mek#49, #50).
 //

@@ -1,4 +1,4 @@
-# rune-a11y
+# rune-a11y-lint
 
 Finds accessibility mistakes in Rune views from their source, without building the app.
 
@@ -52,5 +52,5 @@ In this order. The full plan and its done-when are in tinkworks/mek#471.
    site that is right on purpose carries `// a11y-ok(<rule>): <why>`.
 3. Method names as configuration, with Rune's as the default.
 4. `--base REV`: only what a change adds.
-5. A scoreboard against the rendered AccessKit check on mek's app: every finding here must be one there too.
+5. A scoreboard against Rune's `Runtime::a11y_audit` on mek's app, with its rule names (`A11yAuditRule`): every finding here must be one there too.
 6. `a11yLint()` in mek, then releases.

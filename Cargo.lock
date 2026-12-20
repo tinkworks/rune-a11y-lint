@@ -71,7 +71,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rune-a11y"
+name = "rune-a11y-lint"
 version = "0.1.0"
 dependencies = [
  "clap",

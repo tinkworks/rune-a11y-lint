@@ -8,11 +8,11 @@ use clap::Parser;
 const NO_ANSWER: u8 = 2;
 
 #[derive(Parser)]
-#[command(name = "rune-a11y", version, about)]
+#[command(name = "rune-a11y-lint", version, about)]
 struct Cli {}
 
 fn main() -> ExitCode {
     let Cli {} = Cli::parse();
-    eprintln!("rune-a11y: no rule is built yet, so nothing was checked");
+    eprintln!("rune-a11y-lint: no rule is built yet, so nothing was checked");
     ExitCode::from(NO_ANSWER)
 }
