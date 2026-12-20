@@ -35,3 +35,22 @@ until you find the one that broke it, then fix forward:
 ```bash
 gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 ```
+
+## Map
+
+- `src/main.rs`: the command line. It must never exit with 0 without having checked something.
+- `tests/cli.rs`: runs the built binary.
+- `mek/pull-request.js`: what [mek](https://github.com/tinkworks/mek) checks on a pull request, beside `ci.yml`.
+
+## Next
+
+In this order. The full plan and its done-when are in tinkworks/mek#471.
+
+1. Read a tree's Rust files and list its builder chains, with `syn`. No files, or a file that can't be parsed, is
+   exit code 2.
+2. The rules, one at a time, each with a name, its WCAG criterion and a fixture that fails and one that passes. A
+   site that is right on purpose carries `// a11y-ok(<rule>): <why>`.
+3. Method names as configuration, with Rune's as the default.
+4. `--base REV`: only what a change adds.
+5. A scoreboard against the rendered AccessKit check on mek's app: every finding here must be one there too.
+6. `a11yLint()` in mek, then releases.
