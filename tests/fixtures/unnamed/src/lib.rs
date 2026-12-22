@@ -1,5 +1,5 @@
-//! `unnamed-control` finds six mistakes here.
-use rune::{El, col, el, row, text};
+//! `unnamed-control` finds seven mistakes here.
+use rune::{El, col, el, icon, row, text};
 
 fn button(key: &str) -> El {
     row().key(key).role("button")
@@ -18,6 +18,8 @@ fn view(s: &State) -> El {
         .child(row().on_press(|s: &mut State| s.open = true))
         .child(row().role("link").child(col().child(el())))
         .child(button("e").child(row().a11y_hidden().child(text("Only seen"))))
+        // An icon has no name of its own.
+        .child(button("g").child(icon(SAVE, 16.0)))
         // a11y-ok(unnamed-control)
         .child(button("f"))
 }

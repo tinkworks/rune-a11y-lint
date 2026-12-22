@@ -56,8 +56,8 @@ const NO_NAME: &[&str] = &[
     "a11y_value",
 ];
 
-/// Builders that say nothing by themselves.
-const SILENT: &[&str] = &["col", "col_reverse", "el", "hairline", "row", "row_reverse", "rule", "spacer"];
+/// Builders that say nothing by themselves. An icon has no name in Rune until `.label()` gives it one.
+const SILENT: &[&str] = &["col", "col_reverse", "el", "hairline", "icon", "row", "row_reverse", "rule", "spacer"];
 
 /// Every finding in `tree`, by place. Code for tests isn't checked.
 pub fn check(tree: &Tree) -> Vec<Finding> {

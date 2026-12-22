@@ -96,7 +96,8 @@ impl Names {
     }
 
     /// Whether the method `sig` of `owner` may be called on an element, going by its types. `open` says that it is in a
-    /// trait, or in an `impl` for any type.
+    /// trait, or in an `impl` for any type. There a method that takes `self` by value counts whatever it returns: that may
+    /// be another name of the element's type, or a struct that holds the element.
     pub(crate) fn on_element(&self, owner: Option<&str>, open: bool, sig: &syn::Signature) -> bool {
         let Some(this) = sig.receiver() else { return false };
         let gives = |name: &str| {
@@ -104,10 +105,11 @@ impl Names {
             holds.visit_return_type(&sig.output);
             holds.found
         };
-        let changes = this.mutability.is_some() && !matches!(this.kind, syn::ReceiverKind::Value);
+        let takes = matches!(this.kind, syn::ReceiverKind::Value);
+        let changes = this.mutability.is_some();
         owner == Some(self.element.as_str())
             || self.returns(&sig.output) == Returns::Element
-            || (open && (changes || gives("Self") || owner.is_some_and(gives)))
+            || (open && (takes || changes || gives("Self") || owner.is_some_and(gives)))
     }
 
     /// Whether `ty` is the element's type, or a reference to it.

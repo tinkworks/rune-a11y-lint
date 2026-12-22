@@ -90,7 +90,7 @@ app/src/surfaces/mod.rs:4:60: line: text
 fn a_control_without_a_name_is_found() {
     let (code, out, _) = run(&["unnamed"]);
     let shown: Vec<&str> = out.lines().map(|l| l.split(": ").next().unwrap_or(l)).collect();
-    let expected = ["13:16", "17:16", "18:16", "19:16", "20:16", "22:16"].map(|at| format!("unnamed/src/lib.rs:{at}"));
+    let expected = ["13:16", "17:16", "18:16", "19:16", "20:16", "22:16", "24:16"].map(|at| format!("unnamed/src/lib.rs:{at}"));
     assert_eq!(shown, expected, "{out}");
     assert!(out.lines().all(|l| l.contains(": unnamed-control (WCAG 4.1.2): ")), "{out}");
     assert!(out.lines().last().is_some_and(|l| l.contains("needs a reason")), "{out}");

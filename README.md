@@ -22,8 +22,7 @@ A place that is right on purpose carries `// a11y-ok(<rule>): <why>` on its firs
 Without a reason it stays a finding.
 
 A rule reports only what it sees whole. A label that depends on a condition, a child that comes in as a parameter, a role
-that isn't a literal: there it says nothing. An `icon()` may or may not be a name, so a button with only an icon in it
-isn't reported either.
+that isn't a literal: there it says nothing.
 
 How much it misses: `cargo run --release --example stripped -- ROOT` takes every name, text and icon out of an app, in
 memory, and asks which controls the rule then finds.
