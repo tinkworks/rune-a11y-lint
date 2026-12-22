@@ -232,20 +232,40 @@ pub struct Unread {
     pub builds: bool,
 }
 
-/// A closure or a function of the tree that a struct's field holds: `AppSpec { poll: Some(poll), .. }` or
-/// `spec.poll = Some(|s, _, _| ..)`.
+/// What a struct's field is given, in a struct literal (`AppSpec { poll: Some(poll), .. }`) or by an assignment
+/// (`spec.poll = Some(|s, _, _| ..)`): in [`Tree::hooks`] when it is a closure or a function of the tree, else in
+/// [`Tree::other_hooks`]. [`Hook::given`] says which it is. Fields set by a struct's base (`..base()`), by a
+/// destructuring assignment (`(s.a, s.b) = ..`) or by a method are in neither.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Hook {
     /// The struct's name. `None` for an assignment.
     pub owner: Option<String>,
+    /// Its name; for a field of a tuple struct, its number.
     pub field: String,
-    /// The closure, or the function's name.
+    /// The value, without `Some(..)`, `Box::new(..)`, `&`, `as ..` or `.then_some(..)` around it.
     pub place: Place,
-    /// An index into [`Tree::functions`]; `None` for a closure written there.
+    /// An index into [`Tree::functions`] when [`Hook::given`] is [`Given::Function`], else `None`.
     pub function: Option<usize>,
+    pub given: Given,
     /// Whether it is only compiled for tests.
     pub test: bool,
+}
+
+/// What a [`Hook`]'s field is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Given {
+    /// A closure written there.
+    Closure,
+    /// A function of this tree, or a closure held by a variable, named there: [`Hook::function`] says which.
+    Function,
+    /// Something that isn't a function: a literal, `None`, or a struct, array, tuple or range written there. An array or
+    /// tuple may hold functions; they aren't listed.
+    NoFunction,
+    /// Something whose value can't be seen: a function of another crate, a name that several functions of the tree
+    /// share, a variable or parameter that holds no closure, a call, a macro, any other expression.
+    OutOfSight,
 }
 
 /// Every file of a tree and what was found in them.
@@ -257,7 +277,10 @@ pub struct Tree {
     /// By file, then as they are written.
     pub chains: Vec<Chain>,
     pub unread: Vec<Unread>,
+    /// The fields given a closure written there or a function of the tree: [`Given::Closure`] or [`Given::Function`].
     pub hooks: Vec<Hook>,
+    /// The fields given anything else: [`Given::OutOfSight`] or [`Given::NoFunction`]. [`Hook`] says what is in neither.
+    pub other_hooks: Vec<Hook>,
 }
 
 /// Whether an element had a call.
