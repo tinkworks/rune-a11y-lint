@@ -42,7 +42,7 @@ fn a_chain_has_its_calls_arguments_and_places() {
     let parent = inner.parent.expect("it is inside the first");
     assert_eq!((parent.chain, parent.call, parent.arg), (0, Some(2), 0));
     assert!(outer.returned && !outer.used && inner.used);
-    assert_eq!(t.elements().collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(t.elements().collect::<Vec<_>>(), [1], "a caller may go on with the first");
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn a_variable_goes_on_with_what_either_branch_left() {
     let t = one("fn view(a: bool) -> El {
         let mut c = col().key(\"start\");
         if a { c = c.key(\"then\"); }
-        c.key(\"end\")
+        col().child(c.key(\"end\"))
     }");
     let (start, then, end) = (keyed(&t, "start").0, keyed(&t, "then").0, keyed(&t, "end").0);
     assert_eq!(t.origins(then).chains, [start]);
@@ -95,7 +95,7 @@ fn a_branch_that_leaves_changes_nothing_after_it() {
 
 #[test]
 fn a_call_in_place_changes_the_variable() {
-    let t = one("fn view() -> El { let mut b = row().key(\"start\"); if x() { b.set_label(\"x\"); } b.key(\"end\") }");
+    let t = one("fn view() -> El { let mut b = row().key(\"start\"); if x() { b.set_label(\"x\"); } col().child(b.key(\"end\")) }");
     let end = keyed(&t, "end").0;
     assert_eq!((t.find(end, "set_label").has, t.elements().collect::<Vec<_>>()), (Has::Sometimes, vec![end]));
 }
@@ -154,8 +154,7 @@ fn a_helper_gives_the_chains_it_returns() {
     assert_eq!(t.find(a, "role").has, Has::Always);
     assert_eq!(t.find(a, "label").has, Has::Never);
     assert_eq!(t.find(keyed(&t, "one").0, "role").has, Has::Always);
-    // Two callers go on with what `button` returns, so neither of its own chains is an element by itself.
-    assert_eq!(t.elements().count(), 2);
+    assert_eq!(t.elements().count(), 0, "each is returned, and may be gone on with");
 }
 
 #[test]
@@ -178,12 +177,168 @@ fn a_method_of_the_tree_starts_a_chain() {
     assert_eq!(t.functions[0].owner.as_deref(), Some("Card"));
 }
 
+fn unknown(c: &Chain) -> bool {
+    matches!(c.start, Start::Unknown { .. })
+}
+
 #[test]
 fn what_cannot_be_seen_is_said() {
     let t = one("fn view(e: El) -> El { other::make().child(e.key(\"given\")) }\nfn b(x: Option<El>) { x.map(|e| e.child(el())); }");
-    assert_eq!(t.chains[0].start, Start::Unknown);
+    assert!(unknown(&t.chains[0]));
     assert_eq!(t.find(keyed(&t, "given").0, "role").has, Has::Unknown);
-    assert_eq!(t.chains.iter().filter(|c| c.start == Start::Unknown).count(), 2);
+    assert_eq!(t.chains.iter().filter(|c| unknown(c)).count(), 2);
+}
+
+#[test]
+fn every_call_on_something_unseen_is_listed() {
+    let t = one("fn view(s: &S) -> El {
+        other::make(\"made\").gap(1.0).key(\"one\").label(\"A\").role(\"button\").on_press(h).help(\"H\");
+        IconButton::new(\"i\", \"New\").label(\"B\").build(k);
+        w.map(|e| e.label(\"C\"));
+        s.header()?.placeholder(\"D\", c);
+        a.label();
+    }");
+    let all: Vec<_> = t.chains.iter().map(calls).collect();
+    let whole = vec!["gap", "key", "label", "role", "on_press", "help"];
+    assert_eq!(all, [whole, vec!["label", "build"], vec!["label"], vec!["placeholder"]]);
+    assert!(t.chains.iter().all(unknown));
+    let Start::Unknown { name: Some(name), args } = &t.chains[1].start else { panic!("{:?}", t.chains[1].start) };
+    assert_eq!((name.as_str(), args[1].kind.clone()), ("IconButton::new", ArgKind::Text("New".into())));
+}
+
+#[test]
+fn a_widget_of_the_tree_is_an_element_once_built() {
+    let t = one("impl Switch { fn build(self) -> El { el() } }
+        fn view() -> El { let sw = |on| Switch::new(on).label(\"x\").build(); col().child(sw(true).key(\"k\")) }");
+    assert!(matches!(keyed(&t, "k").1.start, Start::Function { .. }));
+}
+
+#[test]
+fn a_builder_s_name_somewhere_else_hides_none() {
+    let t = tree(&[
+        ("src/fmt.rs", "pub fn text(x: u8) -> String { x.into() }\npub fn col() -> El { row() }"),
+        ("src/a.rs", "use rune::*;\nuse crate::prelude::*;\nfn a() -> El { text(\"Hello\") }\nmod inner { fn text() -> u8 { 1 } }"),
+        ("src/b.rs", "use crate::fmt::*;\nfn b() { text(1).key(\"b\"); col().key(\"c\"); }"),
+    ]);
+    assert!(t.chains.iter().any(|c| matches!(&c.start, Start::Builder { name, .. } if name == "text")));
+    assert!(unknown(keyed(&t, "b").1), "that one is the String's");
+    assert!(matches!(keyed(&t, "c").1.start, Start::Function { .. }));
+}
+
+/// What `end` may have had when its variable went through `body`.
+fn after(body: &str) -> Has {
+    let t = one(&format!("fn view(xs: &[X]) -> El {{ let mut c = row(); {body} col().child(c.key(\"end\")) }}"));
+    t.find(keyed(&t, "end").0, "label").has
+}
+
+#[test]
+fn an_early_way_out_of_a_loop_goes_on_after_it() {
+    let named = "c = c.label(\"x\")";
+    for body in [
+        format!("for x in xs {{ if x.on {{ {named}; break; }} }}"),
+        format!("for x in xs {{ if x.on {{ {named}; continue; }} return el(); }}"),
+        format!("while a() {{ match x {{ 1 => {{ {named}; break }} _ => {{}} }} }}"),
+        format!("loop {{ if a() {{ {named}; break; }} }}"),
+        format!("'a: {{ if a() {{ {named}; break 'a; }} b(); }}"),
+        format!("'a: for x in xs {{ for y in x {{ if y {{ {named}; continue 'a; }} }} return el(); }}"),
+    ] {
+        assert_eq!(after(&body), Has::Sometimes, "{body}");
+    }
+    // The next time round could have it, as far as is looked at.
+    assert_eq!(after(&format!("for x in xs {{ if x.on {{ {named}; return c; }} }}")), Has::Unknown);
+    assert_eq!(after(&format!("if a() {{ {named}; return c; }}")), Has::Never);
+    assert_eq!(after(&format!("if a() {{ b(); }} else {{ {named}; return c; }}")), Has::Never);
+    assert_eq!(after(&format!("let f = || {{ loop {{ break; }} }}; {named};")), Has::Always);
+}
+
+#[test]
+fn a_loop_goes_on_with_what_it_did_before() {
+    let t = one("fn view() -> El {
+        let mut c = row();
+        loop { if a() { return col().child(c.key(\"end\")); } c = c.label(\"x\"); }
+    }");
+    assert_eq!(t.find(keyed(&t, "end").0, "label").has, Has::Unknown);
+}
+
+#[test]
+fn what_a_labeled_block_gives_is_followed() {
+    let t = one("fn view() -> El { let b = 'a: { if x() { break 'a row().key(\"early\"); } row().key(\"late\") }; b.key(\"end\") }");
+    assert_eq!(t.origins(keyed(&t, "end").0).chains, [keyed(&t, "early").0, keyed(&t, "late").0]);
+}
+
+#[test]
+fn what_is_handed_on_is_not_known_whole() {
+    for body in [
+        "named(row().key(\"k\"), 1)",
+        "let (a, b) = (row().key(\"k\"), 1); a",
+        "col().children(on.then(|| row().key(\"k\")).map(|b| b.label(\"x\")))",
+        "let all = vec![row().key(\"k\")]; col().children(all)",
+        "let mut b = row().key(\"k\"); name(&mut b); col().child(b)",
+        "auto_grow(row().key(\"k\"), 1, 2).label(\"x\")",
+        "let s = S { b: row().key(\"k\") }; s.b",
+        "Dialog::new().label(\"x\").first(row().key(\"k\"))",
+    ] {
+        let t = one(&format!("fn view(on: bool) -> El {{ {body} }}"));
+        let (id, chain) = keyed(&t, "k");
+        assert!(chain.handed_on && !t.elements().any(|e| e == id), "{body}");
+        assert!(!t.history(id).complete && t.find(id, "label").has == Has::Unknown, "{body}");
+    }
+}
+
+#[test]
+fn a_child_is_known_whole_however_it_is_given() {
+    for child in [
+        "child(row().key(\"k\"))",
+        "child(if on { row().key(\"k\") } else { el() })",
+        "child({ let b = row().key(\"k\"); b })",
+        "children(on.then(|| row().key(\"k\")))",
+        "children(xs.iter().filter(|x| x.on).map(|x| match x { _ => row().key(\"k\") }).rev().collect::<Vec<_>>())",
+        "children(vec![el(), row().key(\"k\")].into_iter().chain([el()]))",
+        "children([Some(row().key(\"k\"))].into_iter().flatten())",
+    ] {
+        let t = one(&format!("fn view(on: bool) -> El {{ col().{child} }}"));
+        let (id, chain) = keyed(&t, "k");
+        assert!(chain.used && t.elements().any(|e| e == id) && t.history(id).complete, "{child}");
+    }
+}
+
+#[test]
+fn a_struct_s_field_says_what_it_runs() {
+    let t = tree(&[
+        ("src/lib.rs", "fn main() { let every = |s| s.go(); App::new(AppSpec { poll: Some(poll), tick: every, key: on.then_some(keys::press as K), size: Some(1), name, ..x });
+            spec.poll = Some(|s, _, _| s.go()); }\nfn poll(s: &mut S) -> bool { true }"),
+        ("src/keys.rs", "pub fn press() {}"),
+    ]);
+    let hooks: Vec<_> = t
+        .hooks
+        .iter()
+        .map(|h| (h.owner.as_deref(), h.field.as_str(), t.text(&h.place), h.function.map(|f| t.functions[f].name.as_str())))
+        .collect();
+    let of = Some("AppSpec");
+    let expected = [
+        (of, "poll", "poll", Some("poll")),
+        (of, "tick", "every", Some("every")),
+        (of, "key", "keys::press", Some("press")),
+        (None, "poll", "|s, _, _| s.go()", None),
+    ];
+    assert_eq!(hooks, expected);
+}
+
+#[test]
+fn a_string_that_only_decides_is_no_text() {
+    let t = one(
+        "fn view() -> El { row().label(if kind == \"a\" { \"Less\" } else { match k(\"b\") { \"c\" => \"More\", _ => \"None\" } }).fill(x != \"d\") }",
+    );
+    let strings = |call: usize| -> Vec<_> { t.chains[0].calls[call].args[0].strings.iter().map(|s| s.value.as_str()).collect() };
+    assert_eq!((strings(0), strings(1)), (vec!["Less", "More", "None"], vec![]));
+}
+
+/// The work grows with the square of the branches at most: with its cube, this took minutes in a debug build.
+#[test]
+fn many_branches_on_one_variable_are_no_problem() {
+    let body = "if a() { c = c.gap(1.0); }\n".repeat(6_000);
+    assert_eq!(after(&body), Has::Unknown, "more ways than are kept");
+    assert_eq!(after(&"if a() { c = c.gap(1.0); }\n".repeat(100)), Has::Never);
 }
 
 #[test]
@@ -191,7 +346,7 @@ fn a_name_that_is_not_the_library_s_makes_no_chain() {
     let t = one(
         "use db::row;\nfn a() { row().key(\"x\"); let col = |x| x + 1; col(2).key(\"y\"); s.label(\"z\"); }\nfn el() -> u8 { 1 }\nfn b() { el().key(\"w\") }",
     );
-    assert!(t.chains.is_empty(), "{:?}", t.chains);
+    assert!(t.chains.iter().all(unknown), "{:?}", t.chains);
 }
 
 #[test]

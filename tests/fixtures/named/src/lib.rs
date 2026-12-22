@@ -24,3 +24,36 @@ fn view(s: &State, given: El) -> El {
         // a11y-ok(unnamed-control): the toolbar's own tooltip names it
         .child(button("f"))
 }
+
+fn label(e: El, name: &str) -> El {
+    e.label(name)
+}
+
+fn maybe(on: bool) -> Option<El> {
+    on.then(|| row().role("button").on_press(go))
+}
+
+// Each gets its name after a way out of a loop, or where the reader can't follow it.
+fn later(s: &State) -> El {
+    let mut first = row().role("button").on_press(go);
+    for x in &s.names {
+        if x.first {
+            first = first.label("Save");
+            break;
+        }
+    }
+    let mut next = row().role("button").on_press(go);
+    for x in &s.names {
+        if x.next {
+            next = next.label("Save");
+            continue;
+        }
+    }
+    let (a, b) = (row().role("button").on_press(go), 1);
+    col()
+        .child(first)
+        .child(next)
+        .child(a.label("Save"))
+        .child(label(row().role("button").on_press(go), "Save"))
+        .children(maybe(true).map(|b| b.label("Save")))
+}

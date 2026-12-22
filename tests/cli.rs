@@ -79,7 +79,7 @@ app/src/surfaces/mod.rs:4:5: line: row .key .role .focusable .child .on_press
 app/src/surfaces/mod.rs:4:60: line: text
 "
     );
-    assert_eq!(err, "11 chains in 2 files, 0 with a start out of sight\n");
+    assert_eq!(err, "11 chains in 2 files, 0 with a start out of sight; 0 macros not read\n");
 }
 
 #[test]

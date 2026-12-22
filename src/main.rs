@@ -48,8 +48,13 @@ fn main() -> ExitCode {
     for u in tree.unread.iter().filter(|u| u.builds) {
         eprintln!("{}: not read: the arguments of `{}!` aren't expressions", tree.show(&u.place), u.name);
     }
-    let unseen = tree.chains.iter().filter(|c| c.start == Start::Unknown).count();
-    eprintln!("{} chains in {} files, {unseen} with a start out of sight", tree.chains.len(), tree.files.len());
+    let unseen = tree.chains.iter().filter(|c| matches!(c.start, Start::Unknown { .. })).count();
+    eprintln!(
+        "{} chains in {} files, {unseen} with a start out of sight; {} macros not read",
+        tree.chains.len(),
+        tree.files.len(),
+        tree.unread.len()
+    );
     if findings.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(FOUND) }
 }
 
@@ -61,6 +66,7 @@ fn line(tree: &Tree, c: &Chain) -> String {
         Start::Function { name, .. } => format!("{name}()"),
         Start::Element { name: Some(name), .. } => format!("<{name}>"),
         Start::Element { .. } => "<block>".into(),
+        Start::Unknown { name: Some(name), .. } => format!("?{name}()"),
         _ => "?".into(),
     };
     let mut line = format!("{}: {function}: {start}", tree.show(&c.place));

@@ -97,16 +97,19 @@ pub enum Start {
     /// One of Rune's builders: `row()`, `text("Save")`.
     Builder { name: String, args: Vec<Arg> },
     /// A function or method of this tree that returns an element: `button(id, p)`. `function` is its index in
-    /// [`Tree::functions`], or `None` when several have the name and can't be told apart.
+    /// [`Tree::functions`], or `None` when several have the name and can't be told apart. A method is known by its
+    /// name alone.
     Function { name: String, function: Option<usize>, args: Vec<Arg> },
     /// An element made before: a variable (`name`), or an `if`, `match` or block in parentheses.
     Element { name: Option<String>, from: Origins },
-    /// Something whose type can't be seen, but it has a call from [`crate::Names::methods`]: an element, or a
-    /// widget's own builder that has the same method.
-    Unknown,
+    /// Something whose type can't be seen, listed for a call from [`crate::Names::methods`] or
+    /// [`crate::Names::shared`]: an element, a widget's own builder (`IconButton::new(..).label("Add")`), or
+    /// something else that has a method of the same name. `name` and `args` are there when a function made it.
+    Unknown { name: Option<String>, args: Vec<Arg> },
 }
 
 /// A builder and the calls on it.
+#[expect(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Chain {
@@ -120,9 +123,12 @@ pub struct Chain {
     pub within: Vec<Within>,
     /// The nearest chain it is written inside an argument of.
     pub parent: Option<Parent>,
-    /// Whether this element is used as it is here: given to another one, or to something else. An element
-    /// that is only the start of another chain, or only returned, isn't.
+    /// Whether this element goes into another one as it is: nothing is called on it any more. An element that is
+    /// only the start of another chain, or only returned, doesn't.
     pub used: bool,
+    /// Whether it is given to something that isn't followed, where more may be called on it: a function, a tuple,
+    /// a struct, a list in a variable.
+    pub handed_on: bool,
     /// Whether the function around it returns it.
     pub returned: bool,
     /// Whether it is only compiled for tests.
@@ -222,6 +228,22 @@ pub struct Unread {
     pub builds: bool,
 }
 
+/// A closure or a function of the tree that a struct's field holds: `AppSpec { poll: Some(poll), .. }` or
+/// `spec.poll = Some(|s, _, _| ..)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Hook {
+    /// The struct's name. `None` for an assignment.
+    pub owner: Option<String>,
+    pub field: String,
+    /// The closure, or the function's name.
+    pub place: Place,
+    /// An index into [`Tree::functions`]; `None` for a closure written there.
+    pub function: Option<usize>,
+    /// Whether it is only compiled for tests.
+    pub test: bool,
+}
+
 /// Every file of a tree and what was found in them.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
@@ -231,6 +253,7 @@ pub struct Tree {
     /// By file, then as they are written.
     pub chains: Vec<Chain>,
     pub unread: Vec<Unread>,
+    pub hooks: Vec<Hook>,
 }
 
 /// Whether an element had a call.
@@ -266,13 +289,10 @@ impl Tree {
         format!("{path}:{}:{}", place.line, place.column)
     }
 
-    /// The chains that are a whole element: used as they are, or returned by a function nothing in the tree
-    /// calls. The others are only a part of one that a later chain goes on with.
+    /// The chains that end a whole element: it goes into another one as it is. The others are a part of one that a
+    /// later chain goes on with, or more may be called on them out of sight.
     pub fn elements(&self) -> impl Iterator<Item = usize> + '_ {
-        self.chains.iter().enumerate().filter_map(|(i, c)| {
-            let out = c.returned && c.function.and_then(|f| self.functions.get(f)).is_none_or(|f| f.callers == 0 || f.passed);
-            (c.used || out).then_some(i)
-        })
+        self.chains.iter().enumerate().filter_map(|(i, c)| (c.used && !c.handed_on).then_some(i))
     }
 
     /// The chains that `chain` goes on with: through a variable, or in the function it calls.
@@ -285,7 +305,7 @@ impl Tree {
         }
     }
 
-    /// `chain` and every chain it goes on with, and whether these are all.
+    /// `chain` and every chain it goes on with, and whether these are all: not if one was handed on.
     pub fn history(&self, chain: usize) -> Origins {
         let mut out = Origins { chains: vec![chain], complete: true };
         let mut seen = HashSet::from([chain]);
@@ -293,7 +313,7 @@ impl Tree {
         while let Some(&at) = out.chains.get(next) {
             next += 1;
             let from = self.origins(at);
-            out.complete &= from.complete;
+            out.complete &= from.complete && self.chains.get(at).is_some_and(|c| !c.handed_on);
             out.chains.extend(from.chains.into_iter().filter(|c| seen.insert(*c)));
         }
         out
@@ -315,7 +335,7 @@ impl Tree {
             }
             let from = self.origins(at);
             without |= matches!(c.start, Start::Builder { .. });
-            unknown |= !from.complete;
+            unknown |= !from.complete || c.handed_on;
             todo.extend(from.chains.into_iter().filter(|c| seen.insert(*c)));
         }
         found.has = match (with, without, unknown) {

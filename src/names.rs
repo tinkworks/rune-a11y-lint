@@ -19,6 +19,9 @@ pub struct Names {
     pub builders: BTreeSet<String>,
     /// Methods of an element that little else has: a call to one shows a chain where its start can't be seen.
     pub methods: BTreeSet<String>,
+    /// Methods of an element that other types have too, such as `label`. A call to one with an argument is listed
+    /// where its start can't be seen, but what it is called on isn't taken for an element.
+    pub shared: BTreeSet<String>,
 }
 
 const BUILDERS: &[&str] = &[
@@ -71,10 +74,12 @@ const METHODS: &[&str] = &[
     "w_full",
 ];
 
+const SHARED: &[&str] = &["description", "description_static", "help", "key", "label", "label_static", "placeholder", "role"];
+
 impl Default for Names {
     fn default() -> Self {
         let set = |names: &[&str]| names.iter().map(|n| (*n).to_string()).collect();
-        Names { library: "rune".into(), element: "El".into(), builders: set(BUILDERS), methods: set(METHODS) }
+        Names { library: "rune".into(), element: "El".into(), builders: set(BUILDERS), methods: set(METHODS), shared: set(SHARED) }
     }
 }
 
@@ -138,8 +143,8 @@ impl Module {
 pub(crate) struct Imports {
     /// The name used here, and the path it stands for.
     pub(crate) names: HashMap<String, Vec<String>>,
-    /// Whether it imports everything of some module.
-    pub(crate) glob: bool,
+    /// The modules it imports everything of.
+    pub(crate) globs: Vec<Vec<String>>,
 }
 
 impl Imports {
@@ -158,7 +163,7 @@ impl Imports {
             }
             syn::UseTree::Name(n) => self.name(&n.ident.to_string(), &n.ident.to_string(), path),
             syn::UseTree::Rename(r) => self.name(&r.ident.to_string(), &r.rename.to_string(), path),
-            syn::UseTree::Glob(_) => self.glob = true,
+            syn::UseTree::Glob(_) => self.globs.push(path.clone()),
             syn::UseTree::Group(g) => g.items.iter().for_each(|t| self.add(t, path)),
         }
     }
@@ -224,16 +229,12 @@ fn agreed(name: &str, known: &[&Known]) -> Called {
 impl Table {
     /// What the path `written` calls.
     pub(crate) fn call(&self, names: &Names, here: &Here<'_>, written: &[String]) -> Called {
-        let Some((first, rest)) = written.split_first() else { return Called::Other };
-        let full: Vec<String> = match here.imports.names.get(first) {
-            Some(path) => path.iter().chain(rest).cloned().collect(),
-            None => written.to_vec(),
-        };
+        let full = Self::full(here, written);
         let Some((last, before)) = full.split_last() else { return Called::Other };
         if before.last() == Some(&names.element) {
             return Called::Builder(format!("{}::{last}", names.element));
         }
-        let found = self.free(here, last, before);
+        let found = self.free(here, last, before, names.builders.contains(last));
         if !found.is_empty() {
             return agreed(last, &found);
         }
@@ -241,12 +242,29 @@ impl Table {
         if ours && names.builders.contains(last) { Called::Builder(last.clone()) } else { Called::Other }
     }
 
+    /// `written` with what its first name was imported as.
+    fn full(here: &Here<'_>, written: &[String]) -> Vec<String> {
+        match written.split_first().and_then(|(first, rest)| Some((here.imports.names.get(first)?, rest))) {
+            Some((path, rest)) => path.iter().chain(rest).cloned().collect(),
+            None => written.to_vec(),
+        }
+    }
+
+    /// The one function of the tree that the path `written` names, whatever it returns.
+    pub(crate) fn function(&self, here: &Here<'_>, written: &[String]) -> Option<usize> {
+        let full = Self::full(here, written);
+        let (last, before) = full.split_last()?;
+        if let [one] = self.free(here, last, before, false).as_slice() { Some(one.id) } else { None }
+    }
+
     /// What a call to the method `name` is, by every method of the tree with this name.
     pub(crate) fn method(&self, name: &str) -> Called {
         agreed(name, &self.methods.get(name).map_or_default(|m| m.iter().collect::<Vec<_>>()))
     }
 
-    fn free(&self, here: &Here<'_>, name: &str, before: &[String]) -> Vec<&Known> {
+    /// The functions that `name` after the path `before` may be. With `strict`, only one where the path says: the
+    /// name is a builder's too, and a function of the same name somewhere else says nothing about it.
+    fn free(&self, here: &Here<'_>, name: &str, before: &[String], strict: bool) -> Vec<&Known> {
         let all = self.free.get(name).map_or_default(Vec::as_slice);
         let pick = |keep: &dyn Fn(&Known) -> bool| -> Vec<&Known> {
             let kept: Vec<&Known> = all.iter().filter(|k| keep(k)).collect();
@@ -255,8 +273,9 @@ impl Table {
         };
         let plain = |k: &Known| k.owner.is_none();
         let Some(last) = before.last() else {
-            let same = pick(&|k| plain(k) && k.file == here.file);
-            return if same.is_empty() && here.imports.glob { pick(&plain) } else { same };
+            let same = pick(&|k| plain(k) && k.file == here.file && k.module == *here.module);
+            let of_globs = || here.imports.globs.iter().map(|g| self.free(here, name, g, strict)).find(|f| !f.is_empty());
+            return if same.is_empty() { of_globs().unwrap_or_default() } else { same };
         };
         let exact = match last.as_str() {
             "Self" => return pick(&|k| k.owner.as_deref() == here.owner),
@@ -270,7 +289,7 @@ impl Table {
         };
         // A re-export: the name is the crate's own, but its function is in another module.
         let own = before.first().is_some_and(|f| matches!(f.as_str(), "crate" | "self" | "super"));
-        if exact.is_empty() && own { pick(&plain) } else { exact }
+        if exact.is_empty() && own && !strict { pick(&plain) } else { exact }
     }
 }
 

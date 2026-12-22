@@ -41,7 +41,7 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 - `src/main.rs`: the command line. It must never exit with 0 without having checked something.
 - `src/lib.rs`: the reader's interface. rune-i18n-lint and rune-render-lint are to use it: add to it, don't change what is
   there. No type of `syn` in it.
-- `src/tree.rs`: what was read (`Tree`, `Chain`, `Function`) and the questions a rule asks (`find`, `elements`).
+- `src/tree.rs`: what was read (`Tree`, `Chain`, `Function`, `Hook`) and the questions a rule asks (`find`, `elements`).
 - `src/source.rs`: which files are read, parsing, and the limit on nesting.
 - `src/names.rs`: which calls make an element: Rune's names, imports, the tree's own functions.
 - `src/walk.rs`: from syntax to chains, following an element through variables and branches.

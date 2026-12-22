@@ -21,5 +21,6 @@ mod walk;
 pub use names::Names;
 pub use source::{Failure, read, read_files};
 pub use tree::{
-    Arg, ArgKind, Call, Chain, File, Found, Function, Has, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree, Unread, Within,
+    Arg, ArgKind, Call, Chain, File, Found, Function, Has, Hook, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree, Unread,
+    Within,
 };

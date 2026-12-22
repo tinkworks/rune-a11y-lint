@@ -45,20 +45,24 @@ itself. Whether this check belongs in Rune instead is asked in anomalyco/rune#10
 The library reads the chains, and other tools for Rune can use it. `read(root, &Names::default())` gives a `Tree`:
 
 - each **chain**: how it begins (a builder, a function of the tree, a variable, or out of sight), its calls in order,
-  each argument with its place, its string literals and the elements in it, and the function around it;
+  each argument with its place, its string literals and the elements in it, and the function around it. A call such as
+  `.label("Save")` on something out of sight is listed too, with its start marked unknown;
+- whether it goes into another element as it is (`used`), or is **handed on** to a function, a tuple or a struct, where
+  more may happen to it. Then no rule reports it;
 - what it stands **within**: `if` and its condition, `else`, a `match` arm, a loop, a closure and what that is given to;
 - each **function**, method and closure held by a variable, with its parameters, whether it returns an element, and the
   chains it returns;
 - `find(chain, "label")`: whether an element had a call `Always`, `Sometimes`, `Never`, or `Unknown`, followed through
   variables, branches and helper functions;
-- **unread** macros: those whose arguments aren't Rust expressions.
+- **hooks**: a struct's fields that hold a closure or a function, such as `poll: Some(poll)`;
+- **unread** macros: those whose arguments aren't Rust expressions. The command prints how many there are.
 
 It knows names, not types: a builder is a function of Rune's by its name and import, a helper is a function of the tree
 that returns `El`. It parses with `syn`, and no type of `syn` is in the interface. A file that doesn't parse is an error
 that names it, and so is code nested more than 2,000 levels deep, which would overflow the parser's stack.
 
-On mek's app (38 files, 15,865 lines, mek at `275f095`) it lists 1,578 chains; 2 begin out of sight, and 1 macro definition
-is unread, which holds none. That takes 0.07 s: an Apple M3 Max, 2026-12-21, a release build,
+On mek's app (38 files, 15,865 lines, mek at `275f095`) it lists 1,584 chains; 8 begin out of sight, and 1 macro definition
+is unread, which holds none. That takes 0.08 s: an Apple M3 Max, 2026-12-21, a release build,
 `time rune-a11y-lint app`.
 
 ## Build

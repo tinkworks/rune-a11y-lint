@@ -74,7 +74,7 @@ fn unnamed_control(tree: &Tree, id: usize) -> Option<Finding> {
         }
         _ => return None,
     };
-    if !silent(tree, id, &mut HashSet::new()) || in_hidden(tree, chain) {
+    if !silent(tree, id) || !gone_on_with(tree, id).iter().all(|&id| silent(tree, id)) || in_hidden(tree, chain) {
         return None;
     }
     let message = match pardon(tree, chain, UNNAMED_CONTROL) {
@@ -86,21 +86,43 @@ fn unnamed_control(tree: &Tree, id: usize) -> Option<Finding> {
 }
 
 /// Whether the element of `id` surely has no name and no text, in itself or in what is inside it.
-fn silent(tree: &Tree, id: usize, seen: &mut HashSet<usize>) -> bool {
-    let history = tree.history(id);
-    history.complete
-        && history.chains.iter().all(|&id| {
+fn silent(tree: &Tree, id: usize) -> bool {
+    let mut seen = HashSet::new();
+    let mut todo = vec![id];
+    while let Some(id) = todo.pop() {
+        let history = tree.history(id);
+        if !history.complete {
+            return false;
+        }
+        for id in history.chains {
             if !seen.insert(id) {
-                return true;
+                continue;
             }
             let Some(chain) = tree.chains.get(id) else { return false };
             let quiet_start = match &chain.start {
                 Start::Builder { name, .. } => SILENT.contains(&name.as_str()),
                 Start::Function { .. } | Start::Element { .. } => true,
-                Start::Unknown => false,
+                Start::Unknown { .. } => false,
             };
-            quiet_start && chain.calls.iter().all(|c| quiet_call(tree, c, seen))
-        })
+            if !quiet_start || !chain.calls.iter().all(|c| quiet_call(tree, c, &mut todo)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The chains that go on with the element of `id`, on some way through the code or on all: `if on { b = b.label("On") }`.
+fn gone_on_with(tree: &Tree, id: usize) -> Vec<usize> {
+    let mut found = vec![id];
+    let mut next = 0;
+    while let Some(&at) = found.get(next) {
+        next += 1;
+        let on = |c: &Chain| matches!(&c.start, Start::Element { from, .. } if from.chains.contains(&at));
+        let these: Vec<usize> = tree.chains.iter().enumerate().filter(|(i, c)| on(c) && !found.contains(i)).map(|(i, _)| i).collect();
+        found.extend(these);
+    }
+    found
 }
 
 /// Whether an element `chain` is written inside is hidden: then nothing reads it.
@@ -109,16 +131,19 @@ fn in_hidden(tree: &Tree, chain: &Chain) -> bool {
     std::iter::successors(above(chain), |c| above(c)).any(|c| c.calls.iter().any(|c| c.name.contains("hidden")))
 }
 
-fn quiet_call(tree: &Tree, call: &Call, seen: &mut HashSet<usize>) -> bool {
+/// Whether `call` gives no name by itself. The elements it adds go on `todo`.
+fn quiet_call(tree: &Tree, call: &Call, todo: &mut Vec<usize>) -> bool {
     if NAMING.iter().any(|n| call.name.contains(n)) || tree.functions.iter().any(|f| f.kind == Kind::Method && f.name == call.name) {
         return false;
     }
-    let handler = call.name.starts_with("on_");
+    if call.name.starts_with("on_") {
+        return true;
+    }
     let adds = matches!(call.name.as_str(), "child" | "children");
     call.args.iter().all(|a| {
+        todo.extend(&a.elements);
         // What a closure or a list gives can be more than what is seen of it.
-        let seen_whole = !a.elements.is_empty() || (!adds && a.kind != ArgKind::Closure);
-        handler || (seen_whole && a.elements.iter().all(|&e| silent(tree, e, seen)))
+        !a.elements.is_empty() || (!adds && a.kind != ArgKind::Closure)
     })
 }
 
