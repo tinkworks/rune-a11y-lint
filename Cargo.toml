@@ -10,6 +10,9 @@ publish = false
 
 [dependencies]
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# The parser, and the places in a file that syn's own spans leave out.
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+syn = { version = "3", default-features = false, features = ["full", "parsing", "printing", "visit"] }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -31,6 +34,10 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 needless_pass_by_value = "allow"
 format_push_string = "allow"
+
+# Fixtures are read by the tests, never compiled.
+[package.metadata.cargo-shear]
+ignored-paths = ["tests/fixtures/**/*.rs"]
 
 [profile.dev]
 debug = "line-tables-only"

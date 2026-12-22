@@ -2,24 +2,64 @@
 
 Finds accessibility mistakes in [Rune](https://github.com/anomalyco/rune) views from their source, without building the app.
 
-**Status:** nothing is checked yet. The command exits with 2 and says so. The plan is tinkworks/mek#471.
+**Status:** the reader and the first of the rules, `unnamed-control`. The plan is tinkworks/mek#471.
+
+## Use
+
+```bash
+rune-a11y-lint app            # check every .rs file under app/
+rune-a11y-lint app --chains   # list the builder chains it read, one a line
+```
+
+A finding is one line: `src/ui.rs:14:16: unnamed-control (WCAG 4.1.2): this button has no name: give it ...`. Code that
+is only compiled for tests isn't checked.
+
+| Rule | Finds | WCAG |
+| --- | --- | --- |
+| `unnamed-control` | a control (by its role, or because it is pressed) with no label and no text inside it | 4.1.2 |
+
+A place that is right on purpose carries `// a11y-ok(<rule>): <why>` on its first line or in the comment right above it.
+Without a reason it stays a finding.
+
+A rule reports only what it sees whole. A label that depends on a condition, a child that comes in as a parameter, a role
+that isn't a literal: there it says nothing.
 
 ## What it will answer
 
 A full accessibility check of a Rune app builds it, draws each scene and reads the AccessKit tree, so its answer
-comes late. Many mistakes can be seen in the source: rune-a11y-lint will read the views' builder chains (`.key()`,
-`.role()`, `.label()`, `.focusable()`, `.a11y_hidden()`) and report:
+comes late. Many mistakes can be seen in the source, in the views' builder chains (`.key()`, `.role()`, `.label()`,
+`.focusable()`, `.a11y_hidden()`). Still to come:
 
-- an interactive element without a role, a label and focus;
+- a control that can't take focus, and something that takes focus but isn't a control;
 - a keyed decoration that isn't hidden from assistive technology;
 - a heading without a level;
 - an image without a name;
-- something that takes focus but isn't a control;
 - a glyph from a font that doesn't have it.
 
 It won't replace the check of the rendered app, Rune's own `Runtime::a11y_audit`. It is meant to find most of those
 mistakes before a merge, under the same rule names. It is not Rune's `rune-a11y` crate, which is the accessibility tree
 itself. Whether this check belongs in Rune instead is asked in anomalyco/rune#10720 and anomalyco/rune#10721.
+
+## The reader
+
+The library reads the chains, and other tools for Rune can use it. `read(root, &Names::default())` gives a `Tree`:
+
+- each **chain**: how it begins (a builder, a function of the tree, a variable, or out of sight), its calls in order,
+  each argument with its place, its string literals and the elements in it, and the function around it;
+- what it stands **within**: `if` and its condition, `else`, a `match` arm, a loop, a closure and what that is given to;
+- each **function**, method and closure held by a variable, with its parameters, whether it returns an element, and the
+  chains it returns;
+- `find(chain, "label")`: whether an element had a call `Always`, `Sometimes`, `Never`, or `Unknown`, followed through
+  variables, branches and helper functions;
+- **unread** macros: those whose arguments aren't Rust expressions.
+
+It knows names, not types: a builder is a function of Rune's by its name and import, a helper is a function of the tree
+that returns `El`. It parses with `syn`, and no type of `syn` is in the interface. A file that doesn't parse is an error
+that names it, and so is code nested more than 2,000 levels deep, which would overflow the parser's stack.
+
+On mek's app (38 files, 15,865 lines, mek at `275f095`) it lists 1,578 chains; 2 begin out of sight, and 1 macro definition
+is unread, which holds none. That takes 0.07 s: an Apple M3 Max, 2026-12-21, a release build,
+`time rune-a11y-lint app`.
 
 ## Build
 
@@ -31,7 +71,9 @@ cargo build --release
 
 | Code | Means |
 | --- | --- |
-| 2 | No answer. Today, always, except for `--help` and `--version` |
+| 0 | Every view was read and no rule found anything (`--chains`: they were listed) |
+| 1 | At least one finding |
+| 2 | No answer: no `.rs` file, no view in them, or a file that can't be read or parsed. It names each |
 
 ## License
 

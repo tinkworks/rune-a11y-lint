@@ -1,0 +1,329 @@
+//! What a tree of Rust files holds, and the questions a rule asks of it.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::PathBuf;
+
+/// Where something is: a file, the place it begins and its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Place {
+    /// An index into [`Tree::files`].
+    pub file: usize,
+    /// 1-based.
+    pub line: usize,
+    /// 1-based, in characters.
+    pub column: usize,
+    /// Its bytes in [`File::text`].
+    pub bytes: Range<usize>,
+}
+
+/// One file that was read.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct File {
+    /// As it was named: the root that was given, and the path under it.
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// A function, a method, or a closure held by a variable (`let line = |key| row().key(key);`), whether or not it
+/// makes an element.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Function {
+    pub kind: Kind,
+    pub name: String,
+    /// The type of the `impl`, or the trait, that it is in.
+    pub owner: Option<String>,
+    /// From `fn` to the end of its body; the whole closure.
+    pub place: Place,
+    pub params: Vec<Param>,
+    pub returns: Returns,
+    /// Whether it is only compiled for tests.
+    pub test: bool,
+    /// The chains it returns, when it returns an element.
+    pub origins: Origins,
+    /// How many chains start with a call to it.
+    pub callers: usize,
+    /// Whether it is also given to something by name (`.map(line)`), so not every caller is known.
+    pub passed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
+    Function,
+    /// It takes `self`.
+    Method,
+    /// A closure held by a variable. It returns what its body gives, and never [`Returns::Holds`].
+    Closure,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Param {
+    /// Its name; for a pattern, the pattern.
+    pub name: String,
+    /// As written: empty for a closure's parameter without one.
+    pub ty: String,
+}
+
+/// What a function's return type says about elements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Returns {
+    /// An element.
+    Element,
+    /// A type with an element in it: `Option<El>`, `Vec<El>`, `impl Fn() -> El`.
+    Holds,
+    Other,
+}
+
+/// The chains an element may have come from: more than one after an `if` or a `match`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Origins {
+    /// Indexes into [`Tree::chains`].
+    pub chains: Vec<usize>,
+    /// Whether these are all. A parameter, for one, comes from out of sight.
+    pub complete: bool,
+}
+
+/// How a chain begins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Start {
+    /// One of Rune's builders: `row()`, `text("Save")`.
+    Builder { name: String, args: Vec<Arg> },
+    /// A function or method of this tree that returns an element: `button(id, p)`. `function` is its index in
+    /// [`Tree::functions`], or `None` when several have the name and can't be told apart.
+    Function { name: String, function: Option<usize>, args: Vec<Arg> },
+    /// An element made before: a variable (`name`), or an `if`, `match` or block in parentheses.
+    Element { name: Option<String>, from: Origins },
+    /// Something whose type can't be seen, but it has a call from [`crate::Names::methods`]: an element, or a
+    /// widget's own builder that has the same method.
+    Unknown,
+}
+
+/// A builder and the calls on it.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Chain {
+    pub place: Place,
+    pub start: Start,
+    /// In the order they run.
+    pub calls: Vec<Call>,
+    /// The function around it, an index into [`Tree::functions`]. `None` in a constant, say.
+    pub function: Option<usize>,
+    /// What it stands in inside that function, the outermost first.
+    pub within: Vec<Within>,
+    /// The nearest chain it is written inside an argument of.
+    pub parent: Option<Parent>,
+    /// Whether this element is used as it is here: given to another one, or to something else. An element
+    /// that is only the start of another chain, or only returned, isn't.
+    pub used: bool,
+    /// Whether the function around it returns it.
+    pub returned: bool,
+    /// Whether it is only compiled for tests.
+    pub test: bool,
+}
+
+/// An argument of another chain. `call` is `None` for an argument of its start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Parent {
+    pub chain: usize,
+    pub call: Option<usize>,
+    pub arg: usize,
+}
+
+/// One call of a chain: `.key("save")`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Call {
+    pub name: String,
+    /// From the method's name to the closing parenthesis.
+    pub place: Place,
+    pub args: Vec<Arg>,
+}
+
+/// An argument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Arg {
+    pub place: Place,
+    pub kind: ArgKind,
+    /// Every string literal in it that isn't in an argument of a nested chain: both of
+    /// `if open { "Less" } else { "More" }`.
+    pub strings: Vec<Text>,
+    /// The chains whose elements it gives: written in it, or held by a variable it names.
+    pub elements: Vec<usize>,
+}
+
+/// What an argument is, when it is something simple.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ArgKind {
+    /// A string literal.
+    Text(String),
+    Bool(bool),
+    /// A number, as written.
+    Number(String),
+    /// A variable, constant or function, as written.
+    Name(String),
+    Closure,
+    Other,
+}
+
+/// A string literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Text {
+    pub value: String,
+    pub place: Place,
+    /// The macro it is an argument of: `format`, whose `{name}` isn't text.
+    pub in_macro: Option<String>,
+}
+
+/// What decides whether, and how often, a chain runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Within {
+    If {
+        condition: String,
+    },
+    /// The `else` of the `if` with this condition.
+    Else {
+        condition: String,
+    },
+    Arm {
+        value: String,
+        pattern: String,
+    },
+    /// `for`, `while` or `loop`; `over` is what stands before its body.
+    Loop {
+        over: String,
+    },
+    /// The closure given to this function or method (`then`, `map`, `on_press`), if it is given to one.
+    Closure {
+        given_to: Option<String>,
+    },
+}
+
+/// A macro whose arguments aren't Rust expressions, so nothing in it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Unread {
+    pub place: Place,
+    /// The macro's name.
+    pub name: String,
+    /// Whether a builder's name is called in it, so that it probably holds chains.
+    pub builds: bool,
+}
+
+/// Every file of a tree and what was found in them.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Tree {
+    pub files: Vec<File>,
+    pub functions: Vec<Function>,
+    /// By file, then as they are written.
+    pub chains: Vec<Chain>,
+    pub unread: Vec<Unread>,
+}
+
+/// Whether an element had a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Has {
+    Always,
+    /// On some of the ways it can be made.
+    Sometimes,
+    Never,
+    /// Part of how it is made is out of sight.
+    Unknown,
+}
+
+/// The calls [`Tree::find`] found.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Found<'t> {
+    pub has: Has,
+    /// The last such call on each way the element can be made.
+    pub calls: Vec<&'t Call>,
+}
+
+impl Tree {
+    /// The source of `place`.
+    pub fn text(&self, place: &Place) -> &str {
+        self.files.get(place.file).and_then(|f| f.text.get(place.bytes.clone())).unwrap_or("")
+    }
+
+    /// `file:line:column` of `place`.
+    pub fn show(&self, place: &Place) -> String {
+        let path = self.files.get(place.file).map_or_default(|f| f.path.display().to_string());
+        format!("{path}:{}:{}", place.line, place.column)
+    }
+
+    /// The chains that are a whole element: used as they are, or returned by a function nothing in the tree
+    /// calls. The others are only a part of one that a later chain goes on with.
+    pub fn elements(&self) -> impl Iterator<Item = usize> + '_ {
+        self.chains.iter().enumerate().filter_map(|(i, c)| {
+            let out = c.returned && c.function.and_then(|f| self.functions.get(f)).is_none_or(|f| f.callers == 0 || f.passed);
+            (c.used || out).then_some(i)
+        })
+    }
+
+    /// The chains that `chain` goes on with: through a variable, or in the function it calls.
+    pub fn origins(&self, chain: usize) -> Origins {
+        match self.chains.get(chain).map(|c| &c.start) {
+            Some(Start::Builder { .. }) => Origins { chains: Vec::new(), complete: true },
+            Some(Start::Element { from, .. }) => from.clone(),
+            Some(Start::Function { function: Some(f), .. }) => self.functions.get(*f).map_or_default(|f| f.origins.clone()),
+            _ => Origins::default(),
+        }
+    }
+
+    /// `chain` and every chain it goes on with, and whether these are all.
+    pub fn history(&self, chain: usize) -> Origins {
+        let mut out = Origins { chains: vec![chain], complete: true };
+        let mut seen = HashSet::from([chain]);
+        let mut next = 0;
+        while let Some(&at) = out.chains.get(next) {
+            next += 1;
+            let from = self.origins(at);
+            out.complete &= from.complete;
+            out.chains.extend(from.chains.into_iter().filter(|c| seen.insert(*c)));
+        }
+        out
+    }
+
+    /// Whether the element of `chain` had the call `method`, there or in what it goes on with.
+    pub fn find(&self, chain: usize, method: &str) -> Found<'_> {
+        let mut found = Found { has: Has::Unknown, calls: Vec::new() };
+        // Each chain is looked at once: a call and its lack are each noted, wherever they are.
+        let (mut with, mut without, mut unknown) = (false, false, false);
+        let mut seen = HashSet::from([chain]);
+        let mut todo = vec![chain];
+        while let Some(at) = todo.pop() {
+            let Some(c) = self.chains.get(at) else { continue };
+            if let Some(call) = c.calls.iter().rfind(|c| c.name == method) {
+                with = true;
+                found.calls.push(call);
+                continue;
+            }
+            let from = self.origins(at);
+            without |= matches!(c.start, Start::Builder { .. });
+            unknown |= !from.complete;
+            todo.extend(from.chains.into_iter().filter(|c| seen.insert(*c)));
+        }
+        found.has = match (with, without, unknown) {
+            (true, false, false) => Has::Always,
+            (true, _, _) => Has::Sometimes,
+            (false, true, false) => Has::Never,
+            _ => Has::Unknown,
+        };
+        found
+    }
+}
