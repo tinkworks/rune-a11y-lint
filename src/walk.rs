@@ -338,6 +338,14 @@ fn first(mut e: &Expr) -> Span {
             Expr::Reference(r) if r.attrs.is_empty() => return r.and_token.span,
             Expr::Unary(u) if u.attrs.is_empty() => return u.op.span(),
             Expr::Block(b) if b.attrs.is_empty() && b.label.is_none() => return b.block.brace_token.span.open(),
+            Expr::Unsafe(u) if u.attrs.is_empty() => return u.unsafe_token.span,
+            Expr::Async(a) if a.attrs.is_empty() => return a.async_token.span,
+            Expr::Const(c) if c.attrs.is_empty() => return c.const_token.span,
+            Expr::ForLoop(f) if f.attrs.is_empty() && f.label.is_none() => return f.for_token.span,
+            Expr::While(w) if w.attrs.is_empty() && w.label.is_none() => return w.while_token.span,
+            Expr::Loop(l) if l.attrs.is_empty() && l.label.is_none() => return l.loop_token.span,
+            Expr::Return(r) if r.attrs.is_empty() => return r.return_token.span,
+            Expr::Break(b) if b.attrs.is_empty() => return b.break_token.span,
             Expr::Macro(m) if m.attrs.is_empty() => return path_first(&m.mac.path).unwrap_or_else(|| m.span()),
             Expr::Closure(c) if c.attrs.is_empty() && c.lifetimes.is_none() && c.constness.is_none() => {
                 return c.asyncness.as_ref().map(|a| a.span).or(c.capture.as_ref().map(|c| c.span)).unwrap_or(c.inputs_begin.span);
@@ -361,6 +369,7 @@ fn last(mut e: &Expr) -> Span {
             Expr::Reference(r) => &r.expr,
             Expr::Assign(a) => &a.right,
             Expr::Range(syn::ExprRange { end: Some(end), .. }) => end,
+            Expr::Return(syn::ExprReturn { expr: Some(e), .. }) | Expr::Break(syn::ExprBreak { expr: Some(e), .. }) => e,
             Expr::If(i) => match &i.else_branch {
                 Some((_, other)) => other,
                 None => return i.then_branch.brace_token.span.close(),
@@ -378,6 +387,8 @@ fn last(mut e: &Expr) -> Span {
             Expr::Struct(s) => return s.brace_token.span.close(),
             Expr::Block(b) => return b.block.brace_token.span.close(),
             Expr::Unsafe(u) => return u.block.brace_token.span.close(),
+            Expr::Async(a) => return a.block.brace_token.span.close(),
+            Expr::Const(c) => return c.block.brace_token.span.close(),
             Expr::Match(m) => return m.brace_token.span.close(),
             Expr::Macro(m) => return m.mac.delimiter.span().close(),
             Expr::Try(t) => return t.question_token.span,

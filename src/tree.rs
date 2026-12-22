@@ -232,9 +232,10 @@ pub struct Unread {
     pub builds: bool,
 }
 
-/// What a struct's field is given, in a struct literal (`AppSpec { poll: Some(poll), .. }`) or by an assignment with
-/// `=` (`spec.poll = Some(|s, _, _| ..)`). Every field given a value is one: in [`Tree::hooks`] when it is a closure or
-/// a function of the tree, else in [`Tree::other_hooks`]. [`Hook::given`] says which it is.
+/// What a struct's field is given, in a struct literal (`AppSpec { poll: Some(poll), .. }`) or by an assignment
+/// (`spec.poll = Some(|s, _, _| ..)`): in [`Tree::hooks`] when it is a closure or a function of the tree, else in
+/// [`Tree::other_hooks`]. [`Hook::given`] says which it is. Fields set by a struct's base (`..base()`), by a
+/// destructuring assignment (`(s.a, s.b) = ..`) or by a method are in neither.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Hook {
@@ -259,7 +260,8 @@ pub enum Given {
     Closure,
     /// A function of this tree, or a closure held by a variable, named there: [`Hook::function`] says which.
     Function,
-    /// Something that can't be a function: a literal, `None`, or a struct, array, tuple or range written there.
+    /// Something that isn't a function: a literal, `None`, or a struct, array, tuple or range written there. An array or
+    /// tuple may hold functions; they aren't listed.
     NoFunction,
     /// Something whose value can't be seen: a function of another crate, a name that several functions of the tree
     /// share, a variable or parameter that holds no closure, a call, a macro, any other expression.
@@ -277,7 +279,7 @@ pub struct Tree {
     pub unread: Vec<Unread>,
     /// The fields given a closure written there or a function of the tree: [`Given::Closure`] or [`Given::Function`].
     pub hooks: Vec<Hook>,
-    /// Every other field given a value: [`Given::OutOfSight`] or [`Given::NoFunction`].
+    /// The fields given anything else: [`Given::OutOfSight`] or [`Given::NoFunction`]. [`Hook`] says what is in neither.
     pub other_hooks: Vec<Hook>,
 }
 

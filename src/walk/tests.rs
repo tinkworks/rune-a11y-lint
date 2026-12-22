@@ -343,6 +343,28 @@ fn a_struct_s_field_says_what_it_runs() {
     assert_eq!(hooks(&t), (expected.to_vec(), others.to_vec()));
 }
 
+/// `poll` here is the parameter, not the function of that name. An array and a struct aren't functions, a macro may give one.
+#[test]
+fn a_name_in_sight_hides_a_function_of_the_tree() {
+    let t = one(concat!(
+        "fn poll() {}\n",
+        "fn f(poll: P) { S { a: poll, b: [poll], c: 0..1, d: T { e: hook!(poll) } }; }\n",
+        "#[test] fn t() { S { a: poll, b: other::poll }; }\n",
+    ));
+    let (s, no, out) = (Some("S"), Given::NoFunction, Given::OutOfSight);
+    let others = [
+        (s, "a", "poll", out, None),
+        (s, "b", "[poll]", no, None),
+        (s, "c", "0..1", no, None),
+        (s, "d", "T { e: hook!(poll) }", no, None),
+        (Some("T"), "e", "hook!(poll)", out, None),
+        (s, "b", "other::poll", out, None),
+    ];
+    assert_eq!(hooks(&t), (vec![(s, "a", "poll", Given::Function, Some("poll"))], others.to_vec()));
+    assert!(t.hooks[0].test);
+    assert_eq!(t.other_hooks.iter().map(|h| h.test).collect::<Vec<_>>(), [false, false, false, false, false, true]);
+}
+
 /// The cases of tinkworks/rune-a11y-lint#20, which were left out without a trace.
 #[test]
 fn a_field_given_a_function_out_of_sight_is_a_hook() {
@@ -489,6 +511,9 @@ fn the_ends_of_a_value_are_its_span() {
         "#[allow(unused)] |s| s",
         "return 1",
         "break",
+        "break 'a f()",
+        "const { 1 }",
+        "loop { f() }",
         "x.0",
     ] {
         let e: syn::Expr = syn::parse_str(written).expect("an expression");
