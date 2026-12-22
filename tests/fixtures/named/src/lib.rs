@@ -1,5 +1,5 @@
 //! `unnamed-control` finds nothing here.
-use rune::{El, Tx, col, el, icon, row, text};
+use rune::{El, Tx, col, el, row, text};
 
 fn button(key: &str) -> El {
     row().key(key).role("button")
@@ -16,7 +16,6 @@ fn view(s: &State, given: El) -> El {
         // What these hold is out of sight.
         .child(button("c").child(given))
         .child(button("d").children(s.names.iter().map(name)))
-        .child(button("e").child(icon(SAVE, 16.0)))
         .child(row().role(s.role).on_press(go))
         .child(button("g").label_static("Save"))
         // Nothing reads what is hidden.
@@ -45,6 +44,36 @@ impl<T: Labeled> Shown for T {
 
 fn by_a_trait() -> El {
     col().child(button("k").shown("Save"))
+}
+
+// A trait's method that takes the element itself may name it, whatever it gives back: here another name of `El`.
+type Element = El;
+trait Titled {
+    fn called(self, name: &str) -> Element;
+}
+impl Titled for Element {
+    fn called(self, name: &str) -> Element {
+        self.label(name)
+    }
+}
+
+fn by_an_alias() -> El {
+    col().child(button("l").called("Save"))
+}
+
+// And here a struct that holds it, in an `impl` for any type.
+struct Wrapped(El);
+trait Wrap {
+    fn wrapped(self, name: &str) -> Wrapped;
+}
+impl<T: Into<El>> Wrap for T {
+    fn wrapped(self, name: &str) -> Wrapped {
+        Wrapped(self.into().label(name))
+    }
+}
+
+fn by_a_wrapper() -> El {
+    col().child(button("m").wrapped("Save"))
 }
 
 fn label(e: El, name: &str) -> El {
