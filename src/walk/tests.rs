@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::{ArgKind, Chain, Has, Kind, Names, Returns, Start, Tree, Within, read_files};
+use crate::{ArgKind, Chain, Given, Has, Kind, Names, Returns, Start, Tree, Within, read_files};
 
 fn tree(files: &[(&str, &str)]) -> Tree {
     let files = files.iter().map(|(p, t)| (PathBuf::from(p), (*t).to_string())).collect();
@@ -305,26 +305,66 @@ fn a_child_is_known_whole_however_it_is_given() {
     }
 }
 
+/// A hook as its struct, its field, the source of its value, what that is and the function's name.
+type Seen<'t> = (Option<&'t str>, &'t str, &'t str, Given, Option<&'t str>);
+
+/// [`Tree::hooks`], then [`Tree::other_hooks`].
+fn hooks(t: &Tree) -> (Vec<Seen<'_>>, Vec<Seen<'_>>) {
+    (seen(t, &t.hooks), seen(t, &t.other_hooks))
+}
+
+fn seen<'t>(t: &'t Tree, all: &'t [crate::Hook]) -> Vec<Seen<'t>> {
+    let name = |f: Option<usize>| f.map(|f| t.functions[f].name.as_str());
+    all.iter().map(|h| (h.owner.as_deref(), h.field.as_str(), t.text(&h.place), h.given, name(h.function))).collect()
+}
+
 #[test]
 fn a_struct_s_field_says_what_it_runs() {
     let t = tree(&[
-        ("src/lib.rs", "fn main() { let every = |s| s.go(); App::new(AppSpec { poll: Some(poll), tick: every, key: on.then_some(keys::press as K), size: Some(1), name, ..x });
-            spec.poll = Some(|s, _, _| s.go()); }\nfn poll(s: &mut S) -> bool { true }"),
+        ("src/lib.rs", "fn main() { let every = |s| s.go(); let made = make(); App::new(AppSpec { poll: Some(poll), tick: every, key: on.then_some(keys::press as K), size: Some(1), name, other: made, none: None, pair: (1, 2), ..x });
+            spec.poll = Some(|s, _, _| s.go()); spec.0 = Box::new(&*f()); }\nfn poll(s: &mut S) -> bool { true }"),
         ("src/keys.rs", "pub fn press() {}"),
     ]);
-    let hooks: Vec<_> = t
-        .hooks
-        .iter()
-        .map(|h| (h.owner.as_deref(), h.field.as_str(), t.text(&h.place), h.function.map(|f| t.functions[f].name.as_str())))
-        .collect();
     let of = Some("AppSpec");
     let expected = [
-        (of, "poll", "poll", Some("poll")),
-        (of, "tick", "every", Some("every")),
-        (of, "key", "keys::press", Some("press")),
-        (None, "poll", "|s, _, _| s.go()", None),
+        (of, "poll", "poll", Given::Function, Some("poll")),
+        (of, "tick", "every", Given::Function, Some("every")),
+        (of, "key", "keys::press", Given::Function, Some("press")),
+        (None, "poll", "|s, _, _| s.go()", Given::Closure, None),
     ];
-    assert_eq!(hooks, expected);
+    let others = [
+        (of, "size", "1", Given::NoFunction, None),
+        (of, "name", "name", Given::OutOfSight, None),
+        (of, "other", "made", Given::OutOfSight, None),
+        (of, "none", "None", Given::NoFunction, None),
+        (of, "pair", "(1, 2)", Given::NoFunction, None),
+        (None, "0", "*f()", Given::OutOfSight, None),
+    ];
+    assert_eq!(hooks(&t), (expected.to_vec(), others.to_vec()));
+}
+
+/// The cases of tinkworks/rune-a11y-lint#20, which were left out without a trace.
+#[test]
+fn a_field_given_a_function_out_of_sight_is_a_hook() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hooks");
+    let t = crate::read(&root, &Names::default()).expect("the fixture parses");
+    let of = Some("AppSpec");
+    let expected = [(of, "poll", "|s, _, _| s.step()", Given::Closure, None), (of, "on_key", "on_key", Given::Function, Some("on_key"))];
+    let others = [
+        // A function of another crate.
+        (of, "poll", "other_crate::poll", Given::OutOfSight, None),
+        // A name that two functions of the tree share.
+        (of, "poll", "poll", Given::OutOfSight, None),
+        // An expression.
+        (of, "poll", "spec::make_poll()", Given::OutOfSight, None),
+        (of, "title", "\"Hooks\"", Given::NoFunction, None),
+    ];
+    assert_eq!(hooks(&t), (expected.to_vec(), others.to_vec()));
+    let lines = |all: &[crate::Hook]| -> Vec<_> {
+        all.iter().map(|h| (t.files[h.place.file].path.ends_with("src/lib.rs"), h.place.line)).collect()
+    };
+    assert_eq!(lines(&t.hooks), [(true, 26), (true, 26)]);
+    assert_eq!(lines(&t.other_hooks), [(true, 23), (true, 24), (true, 25), (true, 26)]);
 }
 
 #[test]
@@ -342,6 +382,17 @@ fn many_branches_on_one_variable_are_no_problem() {
     let body = "if a() { c = c.gap(1.0); }\n".repeat(6_000);
     assert_eq!(after(&body), Has::Unknown, "more ways than are kept");
     assert_eq!(after(&"if a() { c = c.gap(1.0); }\n".repeat(100)), Has::Never);
+}
+
+/// Each field of a struct nested in fields is a hook. Reading each value whole to find its place took more than the
+/// 30 s that a test is given.
+#[test]
+fn values_nested_in_fields_are_read_once() {
+    let list = format!("[{}]", vec!["1"; 1_000].join(", "));
+    let value = format!("{}1{}", format!("S {{ b: {list}, a: ").repeat(300), " }".repeat(300));
+    let t = one(&format!("fn main() {{ let s = {value}; }}"));
+    assert_eq!((t.hooks.len(), t.other_hooks.len()), (0, 600));
+    assert_eq!(t.text(&t.other_hooks[1].place).len(), value.len() - "S { b: , a: ".len() - list.len() - " }".len());
 }
 
 #[test]
@@ -383,4 +434,65 @@ fn a_helper_that_calls_itself_ends() {
     let t = one("fn a(n: u8) -> El { if n == 0 { a(n - 1).key(\"x\") } else { b(n) } }\nfn b(n: u8) -> El { a(n) }");
     assert_eq!(t.find(keyed(&t, "x").0, "role").has, Has::Unknown);
     t.elements().for_each(|e| drop(t.history(e)));
+}
+
+/// A hook's place is found from the ends of its value, without reading all of it: it must be the value's own span.
+#[test]
+fn the_ends_of_a_value_are_its_span() {
+    use syn::spanned::Spanned;
+    for written in [
+        "poll",
+        "::app::poll",
+        "<S as T>::poll",
+        "Vec::<u8>::new",
+        "f()",
+        "a::b(1, |x| x)",
+        "s.go().then(|| 1)",
+        "s.a.0",
+        "xs[1]",
+        "1 + f(2) * 3",
+        "x as fn(u8)",
+        "f()?",
+        "f().await",
+        "a = b",
+        "1..",
+        "..=2",
+        "a..b",
+        "\"text\"",
+        "S { a: 1, ..s }",
+        "::m::S { a: 1 }",
+        "[1, 2]",
+        "[0; 4]",
+        "(1, 2)",
+        "(f)",
+        "&mut x",
+        "!x",
+        "-1",
+        "{ 1 }",
+        "'a: { 1 }",
+        "unsafe { f() }",
+        "async move { 1 }",
+        "format!(\"{x}\")",
+        "::std::vec![1]",
+        "|s, _, _| s.go()",
+        "move |s| s",
+        "async |s| s",
+        "for<'a> |s: &'a S| s",
+        "|| -> u8 { 1 }",
+        "if a { 1 } else if b { 2 } else { 3 }",
+        "if a { 1 }",
+        "match a { _ => 1 }",
+        "for x in xs { f(x) }",
+        "while a { f() }",
+        "'l: loop { break 'l; }",
+        "#[allow(unused)] f()",
+        "#[allow(unused)] |s| s",
+        "return 1",
+        "break",
+        "x.0",
+    ] {
+        let e: syn::Expr = syn::parse_str(written).expect("an expression");
+        let (start, end) = (super::first(&e).byte_range().start, super::last(&e).byte_range().end);
+        assert_eq!(start..end, e.span().byte_range(), "{written}");
+    }
 }

@@ -16,7 +16,7 @@ use syn::{Block, Expr, Lit, Member, Pat, Stmt, Token};
 
 use crate::names::{Called, Here, Imports, Known, Module, Names, Table, TestModules, test_only};
 use crate::tree::{
-    Arg, ArgKind, Call, Chain, File, Function, Hook, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree, Unread, Within,
+    Arg, ArgKind, Call, Chain, File, Function, Given, Hook, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree, Unread, Within,
 };
 
 pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], names: &Names) -> Tree {
@@ -308,6 +308,92 @@ fn wraps(path: &syn::Path) -> bool {
         (Some("Some" | "Ok" | "once"), _) => true,
         (Some("new"), Some(of)) => matches!(of, "Arc" | "Box" | "Rc"),
         _ => false,
+    }
+}
+
+/// The first token of `e`. Asking `e` for its span would read all of it, again at every level of a value nested in
+/// fields; this follows only its left edge. What it doesn't know it asks `e`.
+fn first(mut e: &Expr) -> Span {
+    loop {
+        e = match e {
+            Expr::Call(c) if c.attrs.is_empty() => &c.func,
+            Expr::MethodCall(m) if m.attrs.is_empty() => &m.receiver,
+            Expr::Field(f) if f.attrs.is_empty() => &f.base,
+            Expr::Index(i) if i.attrs.is_empty() => &i.expr,
+            Expr::Binary(b) if b.attrs.is_empty() => &b.left,
+            Expr::Cast(c) if c.attrs.is_empty() => &c.expr,
+            Expr::Try(t) if t.attrs.is_empty() => &t.expr,
+            Expr::Await(a) if a.attrs.is_empty() => &a.base,
+            Expr::Assign(a) if a.attrs.is_empty() => &a.left,
+            Expr::Range(syn::ExprRange { start: Some(s), attrs, .. }) if attrs.is_empty() => s,
+            Expr::If(i) if i.attrs.is_empty() => return i.if_token.span,
+            Expr::Match(m) if m.attrs.is_empty() => return m.match_token.span,
+            Expr::Lit(l) if l.attrs.is_empty() => return l.lit.span(),
+            Expr::Path(p) if p.attrs.is_empty() && p.qself.is_none() => return path_first(&p.path).unwrap_or_else(|| p.span()),
+            Expr::Struct(s) if s.attrs.is_empty() && s.qself.is_none() => return path_first(&s.path).unwrap_or_else(|| s.span()),
+            Expr::Array(a) if a.attrs.is_empty() => return a.bracket_token.span.open(),
+            Expr::Repeat(r) if r.attrs.is_empty() => return r.bracket_token.span.open(),
+            Expr::Tuple(t) if t.attrs.is_empty() => return t.paren_token.span.open(),
+            Expr::Paren(p) if p.attrs.is_empty() => return p.paren_token.span.open(),
+            Expr::Reference(r) if r.attrs.is_empty() => return r.and_token.span,
+            Expr::Unary(u) if u.attrs.is_empty() => return u.op.span(),
+            Expr::Block(b) if b.attrs.is_empty() && b.label.is_none() => return b.block.brace_token.span.open(),
+            Expr::Macro(m) if m.attrs.is_empty() => return path_first(&m.mac.path).unwrap_or_else(|| m.span()),
+            Expr::Closure(c) if c.attrs.is_empty() && c.lifetimes.is_none() && c.constness.is_none() => {
+                return c.asyncness.as_ref().map(|a| a.span).or(c.capture.as_ref().map(|c| c.span)).unwrap_or(c.inputs_begin.span);
+            }
+            _ => return e.span(),
+        }
+    }
+}
+
+fn path_first(path: &syn::Path) -> Option<Span> {
+    path.leading_colon.as_ref().map(|c| c.spans[0]).or_else(|| path.segments.first().map(|s| s.ident.span()))
+}
+
+/// The last token of `e`, the way [`first`] finds the first.
+fn last(mut e: &Expr) -> Span {
+    loop {
+        e = match e {
+            Expr::Closure(c) => &c.body,
+            Expr::Binary(b) => &b.right,
+            Expr::Unary(u) => &u.expr,
+            Expr::Reference(r) => &r.expr,
+            Expr::Assign(a) => &a.right,
+            Expr::Range(syn::ExprRange { end: Some(end), .. }) => end,
+            Expr::If(i) => match &i.else_branch {
+                Some((_, other)) => other,
+                None => return i.then_branch.brace_token.span.close(),
+            },
+            Expr::ForLoop(f) => return f.body.brace_token.span.close(),
+            Expr::While(w) => return w.body.brace_token.span.close(),
+            Expr::Loop(l) => return l.body.brace_token.span.close(),
+            Expr::Call(c) => return c.paren_token.span.close(),
+            Expr::MethodCall(m) => return m.paren_token.span.close(),
+            Expr::Index(i) => return i.bracket_token.span.close(),
+            Expr::Array(a) => return a.bracket_token.span.close(),
+            Expr::Repeat(r) => return r.bracket_token.span.close(),
+            Expr::Tuple(t) => return t.paren_token.span.close(),
+            Expr::Paren(p) => return p.paren_token.span.close(),
+            Expr::Struct(s) => return s.brace_token.span.close(),
+            Expr::Block(b) => return b.block.brace_token.span.close(),
+            Expr::Unsafe(u) => return u.block.brace_token.span.close(),
+            Expr::Match(m) => return m.brace_token.span.close(),
+            Expr::Macro(m) => return m.mac.delimiter.span().close(),
+            Expr::Try(t) => return t.question_token.span,
+            Expr::Await(a) => return a.await_token.span,
+            Expr::Lit(l) => return l.lit.span(),
+            Expr::Field(f) => {
+                return match &f.member {
+                    Member::Named(i) => i.span(),
+                    Member::Unnamed(i) => i.span,
+                };
+            }
+            Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.arguments.is_none()) => {
+                return p.path.segments.last().map_or(p.span(), |s| s.ident.span());
+            }
+            _ => return e.span(),
+        }
     }
 }
 
@@ -694,9 +780,7 @@ impl Walker<'_> {
             Expr::Struct(s) => {
                 let owner = s.path.segments.last().map(|s| s.ident.to_string());
                 for f in &s.fields {
-                    if let Member::Named(name) = &f.member {
-                        self.hook(owner.clone(), name, &f.expr);
-                    }
+                    self.hook(owner.clone(), &f.member, &f.expr);
                 }
                 visit::visit_expr(self, e);
                 Value::default()
@@ -741,10 +825,8 @@ impl Walker<'_> {
             }
             Expr::Assign(a) => {
                 let v = self.expr(&a.right);
-                if let Expr::Field(f) = &*a.left
-                    && let Member::Named(name) = &f.member
-                {
-                    self.hook(None, name, &a.right);
+                if let Expr::Field(f) = &*a.left {
+                    self.hook(None, &f.member, &a.right);
                 }
                 let held = name_of(&a.left).and_then(|n| self.variables.iter_mut().rev().find(|(m, _)| *m == n));
                 if let Some((_, held)) = held {
@@ -933,8 +1015,8 @@ impl Walker<'_> {
         self.at.test || self.function.and_then(|f| self.tree.functions.get(f)).is_some_and(|f| f.test)
     }
 
-    /// A field of a struct that is given a closure or a function of the tree: `poll: Some(poll)`.
-    fn hook(&mut self, owner: Option<String>, field: &syn::Ident, value: &Expr) {
+    /// A field of a struct that is given a value: `poll: Some(poll)`.
+    fn hook(&mut self, owner: Option<String>, field: &Member, value: &Expr) {
         let mut e = value;
         loop {
             e = match e {
@@ -947,21 +1029,31 @@ impl Walker<'_> {
                 _ => break,
             }
         }
-        let function = match e {
-            Expr::Closure(_) => None,
+        let (given, function) = match e {
+            Expr::Closure(_) => (Given::Closure, None),
+            Expr::Path(p) if p.path.is_ident("None") => (Given::NoFunction, None),
             Expr::Path(p) => {
                 let written: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
                 let held = p.path.get_ident().and_then(|i| self.variable(&i.to_string()));
                 let known = held.map_or_else(|| self.table.function(&self.here(), &written), |v| v.closure);
-                if known.is_none() {
-                    return;
-                }
-                known
+                (if known.is_some() { Given::Function } else { Given::OutOfSight }, known)
             }
-            _ => return,
+            Expr::Lit(_) | Expr::Struct(_) | Expr::Array(_) | Expr::Repeat(_) | Expr::Tuple(_) | Expr::Range(_) => {
+                (Given::NoFunction, None)
+            }
+            _ => (Given::OutOfSight, None),
         };
-        let place = self.place(e.span(), e.span());
-        self.tree.hooks.push(Hook { owner, field: field.to_string(), place, function, test: self.in_test() });
+        let field = match field {
+            Member::Named(name) => name.to_string(),
+            Member::Unnamed(index) => index.index.to_string(),
+        };
+        let place = self.place(first(e), last(e));
+        let hook = Hook { owner, field, place, function, given, test: self.in_test() };
+        if matches!(given, Given::Closure | Given::Function) {
+            self.tree.hooks.push(hook);
+        } else {
+            self.tree.other_hooks.push(hook);
+        }
     }
 
     fn mac(&mut self, m: &syn::Macro, kept: bool) -> Value {

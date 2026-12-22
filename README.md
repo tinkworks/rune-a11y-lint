@@ -67,7 +67,10 @@ The library reads the chains, and other tools for Rune can use it. `read(root, &
   chains it returns;
 - `find(chain, "label")`: whether an element had a call `Always`, `Sometimes`, `Never`, or `Unknown`, followed through
   variables, branches and helper functions;
-- **hooks**: a struct's fields that hold a closure or a function, such as `poll: Some(poll)`;
+- **hooks**: the fields given a closure or a function of the tree, in a struct literal
+  (`AppSpec { poll: Some(poll), .. }`) or by an assignment with `=`. Every other field given a value is in
+  **other hooks**, as out of sight (another crate's function, a name several functions share, a variable that holds no
+  closure, a call) or as no function (a literal, `None`, a struct, array, tuple or range);
 - **unread** macros: those whose arguments aren't Rust expressions. The command prints how many there are.
 
 It knows names, not types: a builder is a function of Rune's by its name and import, a helper is a function of the tree
