@@ -47,6 +47,9 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 - `src/walk.rs`: from syntax to chains, following an element through variables and branches.
 - `src/rules.rs`: the rules.
 - `tests/cli.rs`: runs the built binary on `tests/fixtures/`.
+- `tests/stripped/`: takes every name out of an app and asks which controls the rules then find. A control of
+  `tests/fixtures/controls` that isn't found is listed in `tests/cli.rs` with its reason. `examples/stripped.rs` does
+  the same for any app.
 - `mek/pull-request.js`: what [mek](https://github.com/tinkworks/mek) checks on a pull request, beside `ci.yml`.
 
 ## Next

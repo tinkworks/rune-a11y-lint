@@ -272,7 +272,9 @@ fn what_is_handed_on_is_not_known_whole() {
         "named(row().key(\"k\"), 1)",
         "let (a, b) = (row().key(\"k\"), 1); a",
         "col().children(on.then(|| row().key(\"k\")).map(|b| b.label(\"x\")))",
-        "let all = vec![row().key(\"k\")]; col().children(all)",
+        "let all = vec![row().key(\"k\")]; name(&mut all); col().children(all)",
+        "let all = vec![row().key(\"k\")]; for b in all { c = c.child(b.label(\"x\")); } col().children(all)",
+        "let all = vec![row().key(\"k\")]; col()",
         "let mut b = row().key(\"k\"); name(&mut b); col().child(b)",
         "auto_grow(row().key(\"k\"), 1, 2).label(\"x\")",
         "let s = S { b: row().key(\"k\") }; s.b",
@@ -294,6 +296,7 @@ fn a_child_is_known_whole_however_it_is_given() {
         "children(on.then(|| row().key(\"k\")))",
         "children(xs.iter().filter(|x| x.on).map(|x| match x { _ => row().key(\"k\") }).rev().collect::<Vec<_>>())",
         "children(vec![el(), row().key(\"k\")].into_iter().chain([el()]))",
+        "child(el()).children({ let mut all: Vec<El> = Vec::new(); if on { all.push(row().key(\"k\")); } let c = col().children(all); c })",
         "children([Some(row().key(\"k\"))].into_iter().flatten())",
     ] {
         let t = one(&format!("fn view(on: bool) -> El {{ col().{child} }}"));

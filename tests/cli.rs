@@ -3,6 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use rune_a11y_lint::{Names, read};
+
+mod stripped;
+
 /// The exit code, standard output and standard error of a run in `tests/fixtures`.
 fn run(args: &[&str]) -> (Option<i32>, String, String) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -86,8 +90,8 @@ app/src/surfaces/mod.rs:4:60: line: text
 fn a_control_without_a_name_is_found() {
     let (code, out, _) = run(&["unnamed"]);
     let shown: Vec<&str> = out.lines().map(|l| l.split(": ").next().unwrap_or(l)).collect();
-    let file = "unnamed/src/lib.rs";
-    assert_eq!(shown, [format!("{file}:14:16"), format!("{file}:15:16"), format!("{file}:16:16"), format!("{file}:18:16")], "{out}");
+    let expected = ["13:16", "17:16", "18:16", "19:16", "20:16", "22:16"].map(|at| format!("unnamed/src/lib.rs:{at}"));
+    assert_eq!(shown, expected, "{out}");
     assert!(out.lines().all(|l| l.contains(": unnamed-control (WCAG 4.1.2): ")), "{out}");
     assert!(out.lines().last().is_some_and(|l| l.contains("needs a reason")), "{out}");
     assert_eq!(code, Some(1));
@@ -97,4 +101,30 @@ fn a_control_without_a_name_is_found() {
 fn a_control_with_a_name_or_out_of_sight_is_not() {
     let (code, out, _) = run(&["named"]);
     assert_eq!((code, out.as_str()), (Some(0), ""));
+}
+
+/// Controls of `tests/fixtures/controls` that aren't found without their names, and why.
+const MISSED: &[(&str, &str)] = &[
+    ("memo", "a closure given to a function: what that does with the element is out of sight"),
+    ("by-name", "a function given by name: its callers are out of sight"),
+    ("function", "handed to a function, which may name it"),
+    ("method", "a trait's method of the tree, which may name it"),
+    ("sometimes", "a control on one way through the code only"),
+    ("given", "holds something out of sight, which may be a text"),
+    ("returned", "nothing in the tree calls the function, so a caller elsewhere may name it"),
+];
+
+/// A rule that is silent everywhere passes every other test of named controls.
+#[test]
+fn a_control_is_found_once_its_name_is_gone() {
+    let (code, out, _) = run(&["controls"]);
+    assert_eq!((code, out.as_str()), (Some(0), ""), "each has a name");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/controls");
+    let answer = stripped::check(&read(&root, &Names::default()).expect("the fixture parses"));
+    let mut missed: Vec<&str> = answer.missed.iter().map(|m| m.key.as_deref().unwrap_or("no key")).collect();
+    let mut expected: Vec<&str> = MISSED.iter().map(|(key, _)| *key).collect();
+    missed.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(missed, expected, "{:?}", answer.missed.iter().map(|m| &m.shown).collect::<Vec<_>>());
+    assert_eq!((answer.controls, answer.findings), (35, 28));
 }

@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use crate::tree::{ArgKind, Call, Chain, Has, Kind, Place, Start, Tree};
+use crate::tree::{ArgKind, Call, Chain, Has, Place, Start, Tree};
 
 /// One mistake.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub struct Finding {
 const UNNAMED_CONTROL: &str = "unnamed-control";
 
 /// The roles of controls, as Rune's audit has them, under the names `.role()` takes.
-const CONTROLS: &[&str] = &[
+pub const CONTROLS: &[&str] = &[
     "button",
     "checkbox",
     "combobox",
@@ -43,108 +43,176 @@ const CONTROLS: &[&str] = &[
 /// A call with one of these in its name may name an element, or take it out of what assistive technology reads.
 const NAMING: &[&str] = &["a11y", "alt", "description", "help", "hidden", "label", "placeholder", "text", "title"];
 
+/// Rune's calls that look like these, but only set a state or a value: neither is a name.
+const NO_NAME: &[&str] = &[
+    "a11y_actions",
+    "a11y_clip",
+    "a11y_focused",
+    "a11y_modal",
+    "a11y_omit_bounds",
+    "a11y_scroll_y",
+    "a11y_selected",
+    "a11y_text_actions",
+    "a11y_value",
+];
+
 /// Builders that say nothing by themselves.
 const SILENT: &[&str] = &["col", "col_reverse", "el", "hairline", "row", "row_reverse", "rule", "spacer"];
 
 /// Every finding in `tree`, by place. Code for tests isn't checked.
 pub fn check(tree: &Tree) -> Vec<Finding> {
-    let mut found: Vec<Finding> = tree.elements().filter_map(|id| unnamed_control(tree, id)).collect();
-    found.sort_by_key(|f| (f.place.file, f.place.bytes.start));
-    found
+    let rules = Rules::new(tree);
+    let mut found: Vec<(usize, Finding)> = tree.elements().filter_map(|id| Some((id, rules.unnamed_control(id)?))).collect();
+    // One control that only some way through the code goes on with is one finding, where it begins.
+    let ids: Vec<usize> = found.iter().map(|(id, _)| *id).collect();
+    let later: HashSet<usize> = ids.iter().flat_map(|&id| rules.gone_on_with(id).into_iter().skip(1)).collect();
+    found.retain(|(id, _)| !later.contains(id));
+    found.sort_by_key(|(_, f)| (f.place.file, f.place.bytes.start));
+    found.into_iter().map(|(_, f)| f).collect()
 }
 
-/// A control that nothing names: no `.label()`, and no text inside it.
-fn unnamed_control(tree: &Tree, id: usize) -> Option<Finding> {
-    let chain = tree.chains.get(id)?;
-    if chain.test {
-        return None;
-    }
-    let role = tree.find(id, "role");
-    let role = match role.has {
-        // Something pressed is a button unless it says otherwise.
-        Has::Never => (tree.find(id, "on_press").has == Has::Always).then_some("button")?,
-        Has::Always => {
-            let mut roles = role.calls.iter().map(|c| c.args.first().map(|a| &a.kind));
-            let first = roles.next()??;
-            let ArgKind::Text(role) = first else { return None };
-            if !CONTROLS.contains(&role.as_str()) || !roles.all(|r| r == Some(first)) {
-                return None;
+/// A tree, and what the rules ask of it again and again.
+struct Rules<'t> {
+    tree: &'t Tree,
+    /// The tree's own methods that may be called on an element, and do anything to it.
+    own: HashSet<&'t str>,
+    /// For each chain, those that go on with its element from a variable.
+    next: Vec<Vec<usize>>,
+    /// For each chain, those that are given its element.
+    around: Vec<Vec<usize>>,
+}
+
+impl<'t> Rules<'t> {
+    fn new(tree: &'t Tree) -> Rules<'t> {
+        let own = tree.functions.iter().filter(|f| f.on_element).map(|f| f.name.as_str()).collect();
+        let mut rules = Rules { tree, own, next: vec![Vec::new(); tree.chains.len()], around: vec![Vec::new(); tree.chains.len()] };
+        for (id, chain) in tree.chains.iter().enumerate() {
+            if let Start::Element { from, .. } = &chain.start {
+                from.chains.iter().for_each(|&c| add(&mut rules.next, c, id));
             }
-            role
+            let args = chain.calls.iter().flat_map(|c| &c.args);
+            args.flat_map(|a| &a.elements).for_each(|&c| add(&mut rules.around, c, id));
+            if let Some(parent) = chain.parent {
+                add(&mut rules.around, id, parent.chain);
+            }
         }
-        _ => return None,
-    };
-    if !silent(tree, id) || !gone_on_with(tree, id).iter().all(|&id| silent(tree, id)) || in_hidden(tree, chain) {
-        return None;
+        rules
     }
-    let message = match pardon(tree, chain, UNNAMED_CONTROL) {
-        Some(true) => return None,
-        Some(false) => format!("`a11y-ok({UNNAMED_CONTROL})` needs a reason: `// a11y-ok({UNNAMED_CONTROL}): why`"),
-        None => format!("this {role} has no name: give it `.label(\"...\")`, or text"),
-    };
-    Some(Finding { rule: UNNAMED_CONTROL, wcag: "4.1.2", place: chain.place.clone(), message })
-}
 
-/// Whether the element of `id` surely has no name and no text, in itself or in what is inside it.
-fn silent(tree: &Tree, id: usize) -> bool {
-    let mut seen = HashSet::new();
-    let mut todo = vec![id];
-    while let Some(id) = todo.pop() {
-        let history = tree.history(id);
-        if !history.complete {
-            return false;
+    /// A control that nothing names: no `.label()`, and no text inside it.
+    fn unnamed_control(&self, id: usize) -> Option<Finding> {
+        let tree = self.tree;
+        let chain = tree.chains.get(id)?;
+        if chain.test {
+            return None;
         }
-        for id in history.chains {
+        let role = tree.find(id, "role");
+        let role = match role.has {
+            // Something pressed is a button unless it says otherwise.
+            Has::Never => (tree.find(id, "on_press").has == Has::Always).then_some("button")?,
+            Has::Always => {
+                let mut roles = role.calls.iter().map(|c| c.args.first().map(|a| &a.kind));
+                let first = roles.next()??;
+                let ArgKind::Text(role) = first else { return None };
+                if !CONTROLS.contains(&role.as_str()) || !roles.all(|r| r == Some(first)) {
+                    return None;
+                }
+                role
+            }
+            _ => return None,
+        };
+        if !self.silent(id) || self.in_hidden(id) {
+            return None;
+        }
+        let message = match pardon(tree, chain, UNNAMED_CONTROL) {
+            Some(true) => return None,
+            Some(false) => format!("`a11y-ok({UNNAMED_CONTROL})` needs a reason: `// a11y-ok({UNNAMED_CONTROL}): why`"),
+            None => format!("this {role} has no name: give it `.label(\"...\")`, or text"),
+        };
+        Some(Finding { rule: UNNAMED_CONTROL, wcag: "4.1.2", place: chain.place.clone(), message })
+    }
+
+    /// Whether the element of `id` surely has no name and no text, in itself, in what is inside it, or in what goes on
+    /// with it.
+    fn silent(&self, id: usize) -> bool {
+        let mut todo = self.gone_on_with(id);
+        let whole: HashSet<usize> = todo.iter().copied().collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = todo.pop() {
             if !seen.insert(id) {
                 continue;
             }
-            let Some(chain) = tree.chains.get(id) else { return false };
+            let Some(chain) = self.tree.chains.get(id) else { return false };
+            // What is hidden inside a control doesn't name it.
+            if !whole.contains(&id) && chain.calls.iter().any(|c| c.name == "a11y_hidden") {
+                continue;
+            }
+            let from = self.tree.origins(id);
             let quiet_start = match &chain.start {
                 Start::Builder { name, .. } => SILENT.contains(&name.as_str()),
                 Start::Function { .. } | Start::Element { .. } => true,
                 Start::Unknown { .. } => false,
             };
-            if !quiet_start || !chain.calls.iter().all(|c| quiet_call(tree, c, &mut todo)) {
+            if !quiet_start || !from.complete || chain.handed_on || !chain.calls.iter().all(|c| self.quiet_call(c, &mut todo)) {
                 return false;
             }
+            todo.extend(from.chains);
         }
+        true
     }
-    true
+
+    /// `id`, and the chains that go on with its element, on some way through the code or on all:
+    /// `if on { b = b.label("On") }`.
+    fn gone_on_with(&self, id: usize) -> Vec<usize> {
+        let mut found = vec![id];
+        let mut seen = HashSet::from([id]);
+        let mut at = 0;
+        while let Some(&id) = found.get(at) {
+            at += 1;
+            found.extend(self.next.get(id).into_iter().flatten().copied().filter(|&c| seen.insert(c)));
+        }
+        found
+    }
+
+    /// Whether an element around `id` is hidden: then nothing reads it.
+    fn in_hidden(&self, id: usize) -> bool {
+        let mut seen = HashSet::new();
+        let mut todo = vec![id];
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if self.tree.chains.get(id).is_some_and(|c| c.calls.iter().any(|c| c.name.contains("hidden"))) {
+                return true;
+            }
+            todo.extend([&self.next, &self.around].into_iter().filter_map(|m| m.get(id)).flatten());
+            todo.extend(self.tree.origins(id).chains);
+        }
+        false
+    }
+
+    /// Whether `call` gives no name by itself. The elements it adds go on `todo`.
+    fn quiet_call(&self, call: &Call, todo: &mut Vec<usize>) -> bool {
+        let names = NAMING.iter().any(|n| call.name.contains(n)) && !NO_NAME.contains(&call.name.as_str());
+        if names || self.own.contains(call.name.as_str()) {
+            return false;
+        }
+        if call.name.starts_with("on_") {
+            return true;
+        }
+        let adds = matches!(call.name.as_str(), "child" | "children");
+        call.args.iter().all(|a| {
+            todo.extend(&a.elements);
+            // What a closure or a list gives can be more than what is seen of it.
+            !a.elements.is_empty() || (!adds && a.kind != ArgKind::Closure)
+        })
+    }
 }
 
-/// The chains that go on with the element of `id`, on some way through the code or on all: `if on { b = b.label("On") }`.
-fn gone_on_with(tree: &Tree, id: usize) -> Vec<usize> {
-    let mut found = vec![id];
-    let mut next = 0;
-    while let Some(&at) = found.get(next) {
-        next += 1;
-        let on = |c: &Chain| matches!(&c.start, Start::Element { from, .. } if from.chains.contains(&at));
-        let these: Vec<usize> = tree.chains.iter().enumerate().filter(|(i, c)| on(c) && !found.contains(i)).map(|(i, _)| i).collect();
-        found.extend(these);
+fn add(to: &mut [Vec<usize>], at: usize, id: usize) {
+    if let Some(to) = to.get_mut(at) {
+        to.push(id);
     }
-    found
-}
-
-/// Whether an element `chain` is written inside is hidden: then nothing reads it.
-fn in_hidden(tree: &Tree, chain: &Chain) -> bool {
-    let above = |c: &Chain| c.parent.and_then(|p| tree.chains.get(p.chain));
-    std::iter::successors(above(chain), |c| above(c)).any(|c| c.calls.iter().any(|c| c.name.contains("hidden")))
-}
-
-/// Whether `call` gives no name by itself. The elements it adds go on `todo`.
-fn quiet_call(tree: &Tree, call: &Call, todo: &mut Vec<usize>) -> bool {
-    if NAMING.iter().any(|n| call.name.contains(n)) || tree.functions.iter().any(|f| f.kind == Kind::Method && f.name == call.name) {
-        return false;
-    }
-    if call.name.starts_with("on_") {
-        return true;
-    }
-    let adds = matches!(call.name.as_str(), "child" | "children");
-    call.args.iter().all(|a| {
-        todo.extend(&a.elements);
-        // What a closure or a list gives can be more than what is seen of it.
-        !a.elements.is_empty() || (!adds && a.kind != ArgKind::Closure)
-    })
 }
 
 /// Whether a comment on the chain's first line, or on the lines right above it, pardons `rule`: `// a11y-ok(rule): why`.

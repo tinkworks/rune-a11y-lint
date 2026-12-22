@@ -46,6 +46,9 @@ pub struct Function {
     pub origins: Origins,
     /// How many chains start with a call to it.
     pub callers: usize,
+    /// Whether it is a method that may be called on an element: `El`'s own, one that returns an element, or a trait's
+    /// that changes what it is called on or gives it back. `Tone::color(&self) -> Color` isn't.
+    pub on_element: bool,
     /// Whether it is also given to something by name (`.map(line)`), so not every caller is known.
     pub passed: bool,
 }
@@ -121,7 +124,8 @@ pub struct Chain {
     pub function: Option<usize>,
     /// What it stands in inside that function, the outermost first.
     pub within: Vec<Within>,
-    /// The nearest chain it is written inside an argument of.
+    /// The nearest chain it is written inside an argument of. For an element put into a list in a variable first, the
+    /// chain that is given the list.
     pub parent: Option<Parent>,
     /// Whether this element goes into another one as it is: nothing is called on it any more. An element that is
     /// only the start of another chain, or only returned, doesn't.

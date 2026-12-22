@@ -95,6 +95,21 @@ impl Names {
         if holds.found { Returns::Holds } else { Returns::Other }
     }
 
+    /// Whether the method `sig` of `owner` may be called on an element, going by its types. `open` says that it is in a
+    /// trait, or in an `impl` for any type.
+    pub(crate) fn on_element(&self, owner: Option<&str>, open: bool, sig: &syn::Signature) -> bool {
+        let Some(this) = sig.receiver() else { return false };
+        let gives = |name: &str| {
+            let mut holds = Holds { element: name, found: false };
+            holds.visit_return_type(&sig.output);
+            holds.found
+        };
+        let changes = this.mutability.is_some() && !matches!(this.kind, syn::ReceiverKind::Value);
+        owner == Some(self.element.as_str())
+            || self.returns(&sig.output) == Returns::Element
+            || (open && (changes || gives("Self") || owner.is_some_and(gives)))
+    }
+
     /// Whether `ty` is the element's type, or a reference to it.
     pub(crate) fn is_element(&self, ty: &syn::Type) -> bool {
         match ty {
@@ -192,6 +207,7 @@ pub(crate) struct Known {
     pub(crate) module: Module,
     pub(crate) owner: Option<String>,
     pub(crate) element: bool,
+    pub(crate) on_element: bool,
 }
 
 /// What a call by some name is.
@@ -255,6 +271,11 @@ impl Table {
         let full = Self::full(here, written);
         let (last, before) = full.split_last()?;
         if let [one] = self.free(here, last, before, false).as_slice() { Some(one.id) } else { None }
+    }
+
+    /// Whether a method of the tree called `name` may be called on an element.
+    pub(crate) fn on_element(&self, name: &str) -> bool {
+        self.methods.get(name).is_some_and(|m| m.iter().any(|k| k.on_element))
     }
 
     /// What a call to the method `name` is, by every method of the tree with this name.

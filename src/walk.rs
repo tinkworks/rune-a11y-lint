@@ -35,7 +35,7 @@ pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], names: &
                 .any(|n| tests.contains(&Module { root: module.root.clone(), path: module.path.get(..n).unwrap_or_default().to_vec() }));
             // `tests.rs`, or anything under a `tests` directory.
             let by_name = module.path.iter().any(|p| p == "tests");
-            At { file, module: module.clone(), owner: None, test: declared || by_name }
+            At { file, module: module.clone(), owner: None, open: false, test: declared || by_name }
         })
     };
     for (file, at) in parsed.iter().zip(contexts()) {
@@ -59,6 +59,7 @@ pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], names: &
         given_to: None,
         in_macro: None,
         kept: false,
+        lists: Vec::new(),
         exits: Vec::new(),
         strings: Vec::new(),
     };
@@ -76,6 +77,8 @@ struct At {
     file: usize,
     module: Module,
     owner: Option<String>,
+    /// Whether the owner is a trait, or any type: `impl<T: Into<El>> Named for T`.
+    open: bool,
     test: bool,
 }
 
@@ -91,6 +94,7 @@ impl At {
     fn enter_owner(&mut self, owner: Option<String>, attrs: &[syn::Attribute]) -> At {
         let before = self.clone();
         self.owner = owner;
+        self.open = false;
         self.test |= test_only(attrs);
         before
     }
@@ -141,6 +145,7 @@ impl Collector<'_> {
             test: self.at.test || test_only(attrs),
             origins: Origins::default(),
             callers: 0,
+            on_element: self.names.on_element(self.at.owner.as_deref(), self.at.open, sig),
             passed: false,
         };
         let known = Known {
@@ -149,6 +154,7 @@ impl Collector<'_> {
             module: self.at.module.clone(),
             owner: self.at.owner.clone(),
             element: returns == Returns::Element,
+            on_element: function.on_element,
         };
         let table = if method { &mut self.table.methods } else { &mut self.table.free };
         table.entry(function.name.clone()).or_default().push(known);
@@ -185,12 +191,14 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         let before = self.at.enter_owner(type_name(&i.self_ty), &i.attrs);
+        self.at.open = i.generics.type_params().any(|p| Some(p.ident.to_string()) == self.at.owner);
         visit::visit_item_impl(self, i);
         self.at = before;
     }
 
     fn visit_item_trait(&mut self, t: &'ast syn::ItemTrait) {
         let before = self.at.enter_owner(Some(t.ident.to_string()), &t.attrs);
+        self.at.open = true;
         visit::visit_item_trait(self, t);
         self.at = before;
     }
@@ -205,6 +213,8 @@ struct Value {
     leaves: bool,
     /// The function it is, when it is a closure held by a variable.
     closure: Option<usize>,
+    /// The list it is, in [`Walker::lists`], when all its elements become children as they are: see [`Listed`].
+    list: Option<usize>,
     origins: Origins,
 }
 
@@ -229,6 +239,7 @@ impl Value {
         self.closure = self.closure.filter(|c| other.closure == Some(*c));
         self.origins = both(self.origins, other.origins);
         self.element |= other.element;
+        self.list = self.list.filter(|l| other.list == Some(*l));
         self
     }
 }
@@ -297,6 +308,76 @@ fn wraps(path: &syn::Path) -> bool {
         (Some("Some" | "Ok" | "once"), _) => true,
         (Some("new"), Some(of)) => matches!(of, "Arc" | "Box" | "Rc"),
         _ => false,
+    }
+}
+
+/// The one name that `let pat` brings into sight.
+fn pat_name(pat: &Pat) -> Option<String> {
+    match pat {
+        Pat::Ident(i) if i.subpat.is_none() => Some(i.ident.to_string()),
+        Pat::Type(t) => pat_name(&t.pat),
+        _ => None,
+    }
+}
+
+/// How the code after `let name = ..` uses `name`.
+struct Listed<'a> {
+    name: &'a str,
+    /// It is given to `.children(name)`.
+    children: bool,
+    /// It is used some other way.
+    other: bool,
+}
+
+/// Methods that put their argument into a list.
+const FILL: &[&str] = &["extend", "push"];
+
+impl Listed<'_> {
+    /// Whether `all` only fill the list `name` and give it to `.children()`.
+    fn only(name: &str, all: &[Stmt]) -> bool {
+        let mut listed = Listed { name, children: false, other: false };
+        for s in all {
+            listed.visit_stmt(s);
+        }
+        listed.children && !listed.other
+    }
+
+    fn is(&self, e: &Expr) -> bool {
+        name_of(e).is_some_and(|n| n == self.name)
+    }
+}
+
+impl<'ast> Visit<'ast> for Listed<'_> {
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        let name = m.method.to_string();
+        self.visit_ident(&m.method);
+        if !(self.is(&m.receiver) && (FILL.contains(&name.as_str()) || matches!(name.as_str(), "is_empty" | "len"))) {
+            self.visit_expr(&m.receiver);
+        }
+        for a in &m.args {
+            if name == "children" && self.is(a) {
+                self.children = true;
+            } else {
+                self.visit_expr(a);
+            }
+        }
+    }
+
+    fn visit_ident(&mut self, i: &'ast proc_macro2::Ident) {
+        self.other |= i == self.name;
+    }
+
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        let mut todo = vec![m.tokens.clone()];
+        while let Some(tokens) = todo.pop() {
+            for t in tokens {
+                match t {
+                    TokenTree::Group(g) => todo.push(g.stream()),
+                    TokenTree::Ident(i) => self.visit_ident(&i),
+                    _ => {}
+                }
+            }
+        }
     }
 }
 
@@ -395,6 +476,8 @@ struct Walker<'a> {
     /// Whether what the next expression gives becomes a child of an element as it is, so that nothing is called on
     /// it any more. [`Walker::expr`] takes it.
     kept: bool,
+    /// The chains in each list that a variable holds.
+    lists: Vec<Vec<usize>>,
     /// The loops and labeled blocks around, the innermost last.
     exits: Vec<Exit>,
     /// The string literals of each argument being read, the innermost last.
@@ -461,6 +544,14 @@ impl Walker<'_> {
                 Some(others) => others.or(v),
                 None => v,
             });
+        }
+    }
+
+    /// Puts the elements from the chain `first` on into `list`, if they were kept.
+    fn fill(&mut self, list: Option<usize>, first: usize) {
+        let these = self.tree.chains.iter().enumerate().skip(first).filter(|(_, c)| c.used && c.parent == self.parent).map(|(i, _)| i);
+        if let Some(list) = list.and_then(|l| self.lists.get_mut(l)) {
+            list.extend(these);
         }
     }
 
@@ -541,11 +632,19 @@ impl Walker<'_> {
                 }
                 Stmt::Local(l) => {
                     let mut v = Value::default();
+                    let listed = pat_name(&l.pat).is_some_and(|n| Listed::only(&n, all.get(i + 1..).unwrap_or_default()));
                     if let Some(init) = &l.init {
+                        self.kept = listed;
+                        let first = self.tree.chains.len();
                         v = match (&*init.expr, &l.pat) {
                             (Expr::Closure(c), Pat::Ident(name)) => self.named_closure(name.ident.to_string(), c),
                             (e, _) => self.expr(e),
                         };
+                        if listed && !v.element {
+                            v.list = Some(self.lists.len());
+                            self.lists.push(Vec::new());
+                            self.fill(v.list, first);
+                        }
                         if let Some((_, other)) = &init.diverge {
                             let before = self.variables.clone();
                             self.inside(Within::Else { condition: "let".into() }, |w| w.expr(other));
@@ -805,6 +904,7 @@ impl Walker<'_> {
             test: self.in_test(),
             origins: Origins::default(),
             callers: 0,
+            on_element: false,
             passed: false,
         });
         let before = self.variables.clone();
@@ -1051,6 +1151,7 @@ impl Walker<'_> {
             let id = self.begin(e.span(), Start::Unknown { name: None, args: Vec::new() });
             return self.unknown(id, calls, strong);
         }
+        let list = name_of(root).and_then(|n| self.variable(&n)).and_then(|v| v.list);
         let mut id = None;
         for (i, (m, name)) in calls.into_iter().zip(&names).enumerate() {
             if let Some(id) = id {
@@ -1063,7 +1164,13 @@ impl Walker<'_> {
                 self.end(new, m.paren_token.span.close());
                 id = Some(new);
             } else {
-                self.plain_args(&m.args, Some(name.clone()), kept && i + 1 >= end && GIVE.contains(&name.as_str()));
+                let gives = kept && i + 1 >= end && GIVE.contains(&name.as_str());
+                let fills = list.is_some() && i == 0 && FILL.contains(&name.as_str());
+                let first = self.tree.chains.len();
+                self.plain_args(&m.args, Some(name.clone()), gives || fills);
+                if fills {
+                    self.fill(list, first);
+                }
             }
         }
         id.map_or_default(Value::chain)
@@ -1089,7 +1196,7 @@ impl Walker<'_> {
         let place = self.place(m.method.span(), close);
         // A widget's own builder, or a method of the tree, may do more to what it is given.
         let unseen = matches!(self.tree.chains.get(chain).map(|c| &c.start), Some(Start::Unknown { .. }));
-        let kept = !self.table.methods.contains_key(&name) && (!unseen || matches!(name.as_str(), "child" | "children"));
+        let kept = !self.table.on_element(&name) && (!unseen || matches!(name.as_str(), "child" | "children"));
         let args = self.args(Parent { chain, call: Some(call), arg: 0 }, name.clone(), &m.args, open..close, kept);
         if let Some(c) = self.tree.chains.get_mut(chain) {
             c.calls.push(Call { name, place, args });
@@ -1113,6 +1220,11 @@ impl Walker<'_> {
             let v = self.keep(e, kept);
             self.put(&v, kept);
             let strings = self.strings.pop().unwrap_or_default();
+            for &c in v.list.and_then(|l| self.lists.get(l)).into_iter().flatten() {
+                if let Some(c) = self.tree.chains.get_mut(c) {
+                    c.parent = Some(parent);
+                }
+            }
             let mut elements = v.origins.chains;
             let inside = self.tree.chains.iter().enumerate().skip(first);
             let inside: Vec<usize> = inside

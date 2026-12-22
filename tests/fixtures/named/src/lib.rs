@@ -25,6 +25,28 @@ fn view(s: &State, given: El) -> El {
         .child(button("f"))
 }
 
+// Nothing reads what is hidden, whichever way it gets there.
+fn unseen(s: &State) -> El {
+    let mut all = Vec::new();
+    all.push(button("i"));
+    let list = col().children(all);
+    let one = button("j");
+    col().child(row().a11y_hidden().child(list)).child(row().child(one).a11y_hidden())
+}
+
+trait Shown: Sized {
+    fn shown(self, name: &str) -> Self;
+}
+impl<T: Labeled> Shown for T {
+    fn shown(self, name: &str) -> Self {
+        self.with(name)
+    }
+}
+
+fn by_a_trait() -> El {
+    col().child(button("k").shown("Save"))
+}
+
 fn label(e: El, name: &str) -> El {
     e.label(name)
 }

@@ -22,7 +22,20 @@ A place that is right on purpose carries `// a11y-ok(<rule>): <why>` on its firs
 Without a reason it stays a finding.
 
 A rule reports only what it sees whole. A label that depends on a condition, a child that comes in as a parameter, a role
-that isn't a literal: there it says nothing.
+that isn't a literal: there it says nothing. An `icon()` may or may not be a name, so a button with only an icon in it
+isn't reported either.
+
+How much it misses: `cargo run --release --example stripped -- ROOT` takes every name, text and icon out of an app, in
+memory, and asks which controls the rule then finds.
+
+| App | Controls | Found without names | Findings as it is |
+| --- | --- | --- | --- |
+| mek's app, `275f095` | 81 | 70 | 0 |
+| Rune's `examples`, `85ff08c` | 217 | 202 | 6 |
+| Rune's `crates/rune/examples`, `85ff08c` | 44 | 44 | 8 |
+
+A control here is a `.role()` with a control's role, or an `.on_press()`. The others are handed to a function that may
+name them, or hold an element that came in as a parameter. Measured 2026-12-21 on an Apple M3 Max.
 
 ## What it will answer
 
@@ -48,7 +61,8 @@ The library reads the chains, and other tools for Rune can use it. `read(root, &
   each argument with its place, its string literals and the elements in it, and the function around it. A call such as
   `.label("Save")` on something out of sight is listed too, with its start marked unknown;
 - whether it goes into another element as it is (`used`), or is **handed on** to a function, a tuple or a struct, where
-  more may happen to it. Then no rule reports it;
+  more may happen to it. Then no rule reports it. A list in a variable is followed if it is only filled and given to
+  `.children()`;
 - what it stands **within**: `if` and its condition, `else`, a `match` arm, a loop, a closure and what that is given to;
 - each **function**, method and closure held by a variable, with its parameters, whether it returns an element, and the
   chains it returns;
