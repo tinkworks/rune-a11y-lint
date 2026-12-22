@@ -39,7 +39,17 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 ## Map
 
 - `src/main.rs`: the command line. It must never exit with 0 without having checked something.
-- `tests/cli.rs`: runs the built binary.
+- `src/lib.rs`: the reader's interface. rune-i18n-lint and rune-render-lint are to use it: add to it, don't change what is
+  there. No type of `syn` in it.
+- `src/tree.rs`: what was read (`Tree`, `Chain`, `Function`, `Hook`) and the questions a rule asks (`find`, `elements`).
+- `src/source.rs`: which files are read, parsing, and the limit on nesting.
+- `src/names.rs`: which calls make an element: Rune's names, imports, the tree's own functions.
+- `src/walk.rs`: from syntax to chains, following an element through variables and branches.
+- `src/rules.rs`: the rules.
+- `tests/cli.rs`: runs the built binary on `tests/fixtures/`.
+- `tests/stripped/`: takes every name out of an app and asks which controls the rules then find. A control of
+  `tests/fixtures/controls` that isn't found is listed in `tests/cli.rs` with its reason. `examples/stripped.rs` does
+  the same for any app.
 - `mek/pull-request.js`: what [mek](https://github.com/tinkworks/mek) checks on a pull request, beside `ci.yml`.
 
 ## Next
@@ -47,8 +57,8 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 In this order. The full plan and its done-when are in tinkworks/mek#471.
 
 1. Read a tree's Rust files and list its builder chains, with `syn`. No files, or a file that can't be parsed, is
-   exit code 2.
-2. The rules, one at a time, each with a name, its WCAG criterion and a fixture that fails and one that passes. A
+   exit code 2. Built.
+2. The rules (`unnamed-control` is built), one at a time, each with a name, its WCAG criterion and a fixture that fails and one that passes. A
    site that is right on purpose carries `// a11y-ok(<rule>): <why>`.
 3. Method names as configuration, with Rune's as the default.
 4. `--base REV`: only what a change adds.

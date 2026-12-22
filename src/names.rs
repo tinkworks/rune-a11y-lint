@@ -1,0 +1,345 @@
+//! Which calls make an element: Rune's builders by name, and the tree's own functions by their return type.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use syn::visit::{self, Visit};
+
+use crate::tree::Returns;
+
+/// The names that say what an element is. The default is Rune's.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Names {
+    /// The crate the builders come from. A builder's name imported from another crate isn't one.
+    pub library: String,
+    /// The element's type.
+    pub element: String,
+    /// Functions of the library that return an element.
+    pub builders: BTreeSet<String>,
+    /// Methods of an element that little else has: a call to one shows a chain where its start can't be seen.
+    pub methods: BTreeSet<String>,
+    /// Methods of an element that other types have too, such as `label`. A call to one with an argument is listed
+    /// where its start can't be seen, but what it is called on isn't taken for an element.
+    pub shared: BTreeSet<String>,
+}
+
+const BUILDERS: &[&str] = &[
+    "auto_grow",
+    "canvas",
+    "canvas_live",
+    "canvas_vector",
+    "canvas_vector_fit",
+    "canvas_with",
+    "col",
+    "col_reverse",
+    "el",
+    "grid",
+    "hairline",
+    "icon",
+    "lottie",
+    "lottie_fit",
+    "lottie_static",
+    "memo",
+    "memo_unverified",
+    "memo_with_hash",
+    "positioned_text",
+    "region",
+    "region_with",
+    "rich",
+    "rich_shared",
+    "row",
+    "row_reverse",
+    "rule",
+    "secret_input",
+    "spacer",
+    "text",
+    "text_fmt",
+    "text_input",
+    "text_static",
+];
+
+const METHODS: &[&str] = &[
+    "a11y_hidden",
+    "center_y",
+    "child",
+    "children",
+    "flex_wrap",
+    "focusable",
+    "h_full",
+    "items_start",
+    "on_press",
+    "test_id",
+    "virtual_rows",
+    "w_full",
+];
+
+const SHARED: &[&str] = &["description", "description_static", "help", "key", "label", "label_static", "placeholder", "role"];
+
+impl Default for Names {
+    fn default() -> Self {
+        let set = |names: &[&str]| names.iter().map(|n| (*n).to_string()).collect();
+        Names { library: "rune".into(), element: "El".into(), builders: set(BUILDERS), methods: set(METHODS), shared: set(SHARED) }
+    }
+}
+
+impl Names {
+    /// What `ty` says about elements.
+    pub(crate) fn returns(&self, ty: &syn::ReturnType) -> Returns {
+        let syn::ReturnType::Type(_, ty) = ty else { return Returns::Other };
+        if self.is_element(ty) {
+            return Returns::Element;
+        }
+        let mut holds = Holds { element: &self.element, found: false };
+        holds.visit_type(ty);
+        if holds.found { Returns::Holds } else { Returns::Other }
+    }
+
+    /// Whether the method `sig` of `owner` may be called on an element, going by its types. `open` says that it is in a
+    /// trait, or in an `impl` for any type.
+    pub(crate) fn on_element(&self, owner: Option<&str>, open: bool, sig: &syn::Signature) -> bool {
+        let Some(this) = sig.receiver() else { return false };
+        let gives = |name: &str| {
+            let mut holds = Holds { element: name, found: false };
+            holds.visit_return_type(&sig.output);
+            holds.found
+        };
+        let changes = this.mutability.is_some() && !matches!(this.kind, syn::ReceiverKind::Value);
+        owner == Some(self.element.as_str())
+            || self.returns(&sig.output) == Returns::Element
+            || (open && (changes || gives("Self") || owner.is_some_and(gives)))
+    }
+
+    /// Whether `ty` is the element's type, or a reference to it.
+    pub(crate) fn is_element(&self, ty: &syn::Type) -> bool {
+        match ty {
+            syn::Type::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == self.element.as_str()),
+            syn::Type::Reference(r) => self.is_element(&r.elem),
+            syn::Type::Paren(p) => self.is_element(&p.elem),
+            _ => false,
+        }
+    }
+}
+
+struct Holds<'a> {
+    element: &'a str,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for Holds<'_> {
+    fn visit_ident(&mut self, i: &'ast proc_macro2::Ident) {
+        self.found |= i == self.element;
+    }
+}
+
+/// Where a file's code is: the directory of its crate's root, and its module path in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Module {
+    pub(crate) root: PathBuf,
+    pub(crate) path: Vec<String>,
+}
+
+impl Module {
+    /// Of the file at `path`, by its name: `app/src/ui/list.rs` is `ui::list` in `app/src`.
+    pub(crate) fn of(path: &Path) -> Module {
+        let parts: Vec<String> = path.with_extension("").iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let src = parts.iter().rposition(|p| p == "src").map_or(0, |i| i + 1);
+        let (root, inside) = parts.split_at(src.min(parts.len()));
+        let mut inside = inside.to_vec();
+        if inside.last().is_some_and(|l| matches!(l.as_str(), "mod" | "lib" | "main")) {
+            inside.pop();
+        }
+        Module { root: root.iter().collect(), path: inside }
+    }
+}
+
+/// The names a file imports.
+#[derive(Debug, Default)]
+pub(crate) struct Imports {
+    /// The name used here, and the path it stands for.
+    pub(crate) names: HashMap<String, Vec<String>>,
+    /// The modules it imports everything of.
+    pub(crate) globs: Vec<Vec<String>>,
+}
+
+impl Imports {
+    pub(crate) fn of(file: &syn::File) -> Imports {
+        let mut imports = Imports::default();
+        imports.visit_file(file);
+        imports
+    }
+
+    fn add(&mut self, tree: &syn::UseTree, path: &mut Vec<String>) {
+        match tree {
+            syn::UseTree::Path(p) => {
+                path.push(p.ident.to_string());
+                self.add(&p.tree, path);
+                path.pop();
+            }
+            syn::UseTree::Name(n) => self.name(&n.ident.to_string(), &n.ident.to_string(), path),
+            syn::UseTree::Rename(r) => self.name(&r.ident.to_string(), &r.rename.to_string(), path),
+            syn::UseTree::Glob(_) => self.globs.push(path.clone()),
+            syn::UseTree::Group(g) => g.items.iter().for_each(|t| self.add(t, path)),
+        }
+    }
+
+    fn name(&mut self, name: &str, here: &str, path: &[String]) {
+        let mut full = path.to_vec();
+        if name != "self" {
+            full.push(name.to_string());
+        }
+        let here = if here == "self" { full.last().cloned().unwrap_or_default() } else { here.to_string() };
+        self.names.insert(here, full);
+    }
+}
+
+impl<'ast> Visit<'ast> for Imports {
+    fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {
+        self.add(&i.tree, &mut Vec::new());
+    }
+}
+
+/// One function, as much as a call needs to find it.
+#[derive(Debug)]
+pub(crate) struct Known {
+    pub(crate) id: usize,
+    pub(crate) file: usize,
+    pub(crate) module: Module,
+    pub(crate) owner: Option<String>,
+    pub(crate) element: bool,
+    pub(crate) on_element: bool,
+}
+
+/// What a call by some name is.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Called {
+    Builder(String),
+    /// A function of the tree that returns an element.
+    Function(String, Option<usize>),
+    Other,
+}
+
+/// Every function of the tree by its name.
+#[derive(Debug, Default)]
+pub(crate) struct Table {
+    pub(crate) free: HashMap<String, Vec<Known>>,
+    pub(crate) methods: HashMap<String, Vec<Known>>,
+}
+
+/// Where a call is written.
+pub(crate) struct Here<'a> {
+    pub(crate) file: usize,
+    pub(crate) module: &'a Module,
+    pub(crate) owner: Option<&'a str>,
+    pub(crate) imports: &'a Imports,
+}
+
+/// What a call to one of `known`, the functions called `name`, is: a function only if each returns an element.
+fn agreed(name: &str, known: &[&Known]) -> Called {
+    if known.is_empty() || known.iter().any(|k| !k.element) {
+        return Called::Other;
+    }
+    Called::Function(name.to_string(), if let [one] = known { Some(one.id) } else { None })
+}
+
+impl Table {
+    /// What the path `written` calls.
+    pub(crate) fn call(&self, names: &Names, here: &Here<'_>, written: &[String]) -> Called {
+        let full = Self::full(here, written);
+        let Some((last, before)) = full.split_last() else { return Called::Other };
+        if before.last() == Some(&names.element) {
+            return Called::Builder(format!("{}::{last}", names.element));
+        }
+        let found = self.free(here, last, before, names.builders.contains(last));
+        if !found.is_empty() {
+            return agreed(last, &found);
+        }
+        let ours = before.first().is_none_or(|f| *f == names.library || matches!(f.as_str(), "crate" | "self" | "super"));
+        if ours && names.builders.contains(last) { Called::Builder(last.clone()) } else { Called::Other }
+    }
+
+    /// `written` with what its first name was imported as.
+    fn full(here: &Here<'_>, written: &[String]) -> Vec<String> {
+        match written.split_first().and_then(|(first, rest)| Some((here.imports.names.get(first)?, rest))) {
+            Some((path, rest)) => path.iter().chain(rest).cloned().collect(),
+            None => written.to_vec(),
+        }
+    }
+
+    /// The one function of the tree that the path `written` names, whatever it returns.
+    pub(crate) fn function(&self, here: &Here<'_>, written: &[String]) -> Option<usize> {
+        let full = Self::full(here, written);
+        let (last, before) = full.split_last()?;
+        if let [one] = self.free(here, last, before, false).as_slice() { Some(one.id) } else { None }
+    }
+
+    /// Whether a method of the tree called `name` may be called on an element.
+    pub(crate) fn on_element(&self, name: &str) -> bool {
+        self.methods.get(name).is_some_and(|m| m.iter().any(|k| k.on_element))
+    }
+
+    /// What a call to the method `name` is, by every method of the tree with this name.
+    pub(crate) fn method(&self, name: &str) -> Called {
+        agreed(name, &self.methods.get(name).map_or_default(|m| m.iter().collect::<Vec<_>>()))
+    }
+
+    /// The functions that `name` after the path `before` may be. With `strict`, only one where the path says: the
+    /// name is a builder's too, and a function of the same name somewhere else says nothing about it.
+    fn free(&self, here: &Here<'_>, name: &str, before: &[String], strict: bool) -> Vec<&Known> {
+        let all = self.free.get(name).map_or_default(Vec::as_slice);
+        let pick = |keep: &dyn Fn(&Known) -> bool| -> Vec<&Known> {
+            let kept: Vec<&Known> = all.iter().filter(|k| keep(k)).collect();
+            let near: Vec<&Known> = kept.iter().copied().filter(|k| k.module.root == here.module.root).collect();
+            if near.is_empty() { kept } else { near }
+        };
+        let plain = |k: &Known| k.owner.is_none();
+        let Some(last) = before.last() else {
+            let same = pick(&|k| plain(k) && k.file == here.file && k.module == *here.module);
+            let of_globs = || here.imports.globs.iter().map(|g| self.free(here, name, g, strict)).find(|f| !f.is_empty());
+            return if same.is_empty() { of_globs().unwrap_or_default() } else { same };
+        };
+        let exact = match last.as_str() {
+            "Self" => return pick(&|k| k.owner.as_deref() == here.owner),
+            "crate" => pick(&|k| plain(k) && k.module.path.is_empty()),
+            "self" => pick(&|k| plain(k) && k.module == *here.module),
+            "super" => {
+                let parent = here.module.path.split_last().map_or_default(|(_, p)| p);
+                pick(&|k| plain(k) && k.module.path == parent)
+            }
+            module => pick(&|k| k.owner.as_deref() == Some(module) || (plain(k) && k.module.path.last().is_some_and(|m| m == module))),
+        };
+        // A re-export: the name is the crate's own, but its function is in another module.
+        let own = before.first().is_some_and(|f| matches!(f.as_str(), "crate" | "self" | "super"));
+        if exact.is_empty() && own && !strict { pick(&plain) } else { exact }
+    }
+}
+
+/// Whether `attrs` keep an item for tests only.
+pub(crate) fn test_only(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| match &a.meta {
+        syn::Meta::Path(p) => p.segments.last().is_some_and(|s| s.ident == "test"),
+        syn::Meta::List(l) if l.path.is_ident("cfg") => {
+            let text = l.tokens.to_string();
+            let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '"');
+            !text.contains("not") && words.any(|w| w == "test")
+        }
+        _ => false,
+    })
+}
+
+/// The files that `#[cfg(test)] mod name;` declares, as module paths.
+pub(crate) struct TestModules {
+    pub(crate) at: Vec<String>,
+    pub(crate) found: Vec<Vec<String>>,
+}
+
+impl<'ast> Visit<'ast> for TestModules {
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+        self.at.push(m.ident.to_string());
+        if m.content.is_none() && test_only(&m.attrs) {
+            self.found.push(self.at.clone());
+        }
+        visit::visit_item_mod(self, m);
+        self.at.pop();
+    }
+}

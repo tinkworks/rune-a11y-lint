@@ -1,0 +1,81 @@
+//! `unnamed-control` finds nothing here.
+use rune::{El, Tx, col, el, icon, row, text};
+
+fn button(key: &str) -> El {
+    row().key(key).role("button")
+}
+
+fn view(s: &State, given: El) -> El {
+    // `.label()` names it, whichever function calls it.
+    col().child(button("a").label("Save"))
+        // So does text inside it, at any depth.
+        .child(button("b").child(row().child(text("Save"))))
+        // This isn't a control.
+        .child(row().role("status").child(el()))
+        .child(el().role("separator").on_press(|s: &mut State| s.open = true))
+        // What these hold is out of sight.
+        .child(button("c").child(given))
+        .child(button("d").children(s.names.iter().map(name)))
+        .child(button("e").child(icon(SAVE, 16.0)))
+        .child(row().role(s.role).on_press(go))
+        .child(button("g").label_static("Save"))
+        // Nothing reads what is hidden.
+        .child(row().a11y_hidden().child(button("h")))
+        // a11y-ok(unnamed-control): the toolbar's own tooltip names it
+        .child(button("f"))
+}
+
+// Nothing reads what is hidden, whichever way it gets there.
+fn unseen(s: &State) -> El {
+    let mut all = Vec::new();
+    all.push(button("i"));
+    let list = col().children(all);
+    let one = button("j");
+    col().child(row().a11y_hidden().child(list)).child(row().child(one).a11y_hidden())
+}
+
+trait Shown: Sized {
+    fn shown(self, name: &str) -> Self;
+}
+impl<T: Labeled> Shown for T {
+    fn shown(self, name: &str) -> Self {
+        self.with(name)
+    }
+}
+
+fn by_a_trait() -> El {
+    col().child(button("k").shown("Save"))
+}
+
+fn label(e: El, name: &str) -> El {
+    e.label(name)
+}
+
+fn maybe(on: bool) -> Option<El> {
+    on.then(|| row().role("button").on_press(go))
+}
+
+// Each gets its name after a way out of a loop, or where the reader can't follow it.
+fn later(s: &State) -> El {
+    let mut first = row().role("button").on_press(go);
+    for x in &s.names {
+        if x.first {
+            first = first.label("Save");
+            break;
+        }
+    }
+    let mut next = row().role("button").on_press(go);
+    for x in &s.names {
+        if x.next {
+            next = next.label("Save");
+            continue;
+        }
+    }
+    let (a, b) = (row().role("button").on_press(go), 1);
+    col()
+        .child(first)
+        .child(next)
+        .child(a.label("Save"))
+        .child(label(row().role("button").on_press(go), "Save"))
+        .children(maybe(true).map(|b| b.label("Save")))
+}
