@@ -348,6 +348,11 @@ impl Tree {
 
     /// Whether the element of `chain` had the call `method`, there or in what it goes on with.
     pub fn find(&self, chain: usize, method: &str) -> Found<'_> {
+        self.find_via(chain, method, None)
+    }
+
+    /// [`Tree::find`] with `via` as the only chain that `via.0` goes on with: one of the ways out of a function.
+    pub(crate) fn find_via(&self, chain: usize, method: &str, via: Option<(usize, usize)>) -> Found<'_> {
         let mut found = Found { has: Has::Unknown, calls: Vec::new() };
         // Each chain is looked at once: a call and its lack are each noted, wherever they are.
         let (mut with, mut without, mut unknown) = (false, false, false);
@@ -360,7 +365,10 @@ impl Tree {
                 found.calls.push(call);
                 continue;
             }
-            let from = self.origins(at);
+            let from = match via {
+                Some((from, way)) if from == at => Origins { chains: vec![way], complete: true },
+                _ => self.origins(at),
+            };
             without |= matches!(c.start, Start::Builder { .. });
             unknown |= !from.complete || c.handed_on;
             todo.extend(from.chains.into_iter().filter(|c| seen.insert(*c)));

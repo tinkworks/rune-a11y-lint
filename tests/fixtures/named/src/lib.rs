@@ -108,3 +108,27 @@ fn later(s: &State) -> El {
         .child(label(row().role("button").on_press(go), "Save"))
         .children(maybe(true).map(|b| b.label("Save")))
 }
+
+// A name that isn't blank, and ways out that all have one.
+fn spaced() -> El {
+    col().child(button("a").label(" Save ")).child(button("b").child(text(" ")).label("Save"))
+}
+
+fn way(n: u8) -> El {
+    match n {
+        0 => row().role("button").label("a"),
+        _ => row().role("link").label("b"),
+    }
+}
+
+fn early(on: bool) -> El {
+    if on {
+        return row().role("button").label("a");
+    }
+    row().role("button").label("b")
+}
+
+fn used() -> El {
+    // The caller names every way out.
+    col().child(way(1)).child(early(true)).child(early(false).label("Save"))
+}

@@ -90,10 +90,11 @@ app/src/surfaces/mod.rs:4:60: line: text
 fn a_control_without_a_name_is_found() {
     let (code, out, _) = run(&["unnamed"]);
     let shown: Vec<&str> = out.lines().map(|l| l.split(": ").next().unwrap_or(l)).collect();
-    let expected = ["13:16", "17:16", "18:16", "19:16", "20:16", "22:16", "24:16"].map(|at| format!("unnamed/src/lib.rs:{at}"));
+    let expected = ["13:16", "17:16", "18:16", "19:16", "20:16", "22:16", "24:16", "30:16", "31:16", "32:16", "51:17", "51:31"]
+        .map(|at| format!("unnamed/src/lib.rs:{at}"));
     assert_eq!(shown, expected, "{out}");
     assert!(out.lines().all(|l| l.contains(": unnamed-control (WCAG 4.1.2): ")), "{out}");
-    assert!(out.lines().last().is_some_and(|l| l.contains("needs a reason")), "{out}");
+    assert!(out.lines().filter(|l| l.contains("needs a reason")).count() == 1, "{out}");
     assert_eq!(code, Some(1));
 }
 
@@ -109,7 +110,6 @@ const MISSED: &[(&str, &str)] = &[
     ("by-name", "a function given by name: its callers are out of sight"),
     ("function", "handed to a function, which may name it"),
     ("method", "a trait's method of the tree, which may name it"),
-    ("sometimes", "a control on one way through the code only"),
     ("given", "holds something out of sight, which may be a text"),
     ("returned", "nothing in the tree calls the function, so a caller elsewhere may name it"),
 ];
@@ -126,5 +126,5 @@ fn a_control_is_found_once_its_name_is_gone() {
     missed.sort_unstable();
     expected.sort_unstable();
     assert_eq!(missed, expected, "{:?}", answer.missed.iter().map(|m| &m.shown).collect::<Vec<_>>());
-    assert_eq!((answer.controls, answer.findings), (35, 28));
+    assert_eq!((answer.controls, answer.findings), (35, 29));
 }
