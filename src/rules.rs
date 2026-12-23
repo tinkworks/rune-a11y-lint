@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use crate::tree::{ArgKind, Call, Chain, Has, Place, Start, Tree};
+use crate::tree::{Arg, ArgKind, Call, Chain, Has, Place, Start, Tree};
 
 /// One mistake.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +59,9 @@ const NO_NAME: &[&str] = &[
 /// Builders that say nothing by themselves. An icon has no name in Rune until `.label()` gives it one.
 const SILENT: &[&str] = &["col", "col_reverse", "el", "hairline", "icon", "row", "row_reverse", "rule", "spacer"];
 
+/// Builders of text, which name what holds them unless the text is blank.
+const TEXTS: &[&str] = &["text", "text_static"];
+
 /// Every finding in `tree`, by place. Code for tests isn't checked.
 pub fn check(tree: &Tree) -> Vec<Finding> {
     let rules = Rules::new(tree);
@@ -106,10 +109,36 @@ impl<'t> Rules<'t> {
         if chain.test {
             return None;
         }
-        let role = tree.find(id, "role");
+        // A function with several ways out: each is judged on its own, and one that is a control without a name counts.
+        let ways = match &chain.start {
+            Start::Function { function: Some(f), .. } => {
+                tree.functions.get(*f).map(|f| &f.origins).filter(|o| o.complete && o.chains.len() > 1)
+            }
+            _ => None,
+        };
+        let role = match ways {
+            Some(ways) => ways.chains.iter().find_map(|&way| self.way_unnamed(id, Some(way)))?,
+            None => self.way_unnamed(id, None)?,
+        };
+        if self.in_hidden(id) {
+            return None;
+        }
+        let message = match pardon(tree, chain, UNNAMED_CONTROL) {
+            Some(true) => return None,
+            Some(false) => format!("`a11y-ok({UNNAMED_CONTROL})` needs a reason: `// a11y-ok({UNNAMED_CONTROL}): why`"),
+            None => format!("this {role} has no name: give it `.label(\"...\")`, or text"),
+        };
+        Some(Finding { rule: UNNAMED_CONTROL, wcag: "4.1.2", place: chain.place.clone(), message })
+    }
+
+    /// The role of the control that `id` is when it goes on with `way` only, if it is one with no name.
+    fn way_unnamed(&self, id: usize, way: Option<usize>) -> Option<&str> {
+        let tree = self.tree;
+        let via = way.map(|w| (id, w));
+        let role = tree.find_via(id, "role", via);
         let role = match role.has {
             // Something pressed is a button unless it says otherwise.
-            Has::Never => (tree.find(id, "on_press").has == Has::Always).then_some("button")?,
+            Has::Never => (tree.find_via(id, "on_press", via).has == Has::Always).then_some("button")?,
             Has::Always => {
                 let mut roles = role.calls.iter().map(|c| c.args.first().map(|a| &a.kind));
                 let first = roles.next()??;
@@ -121,20 +150,13 @@ impl<'t> Rules<'t> {
             }
             _ => return None,
         };
-        if !self.silent(id) || self.in_hidden(id) {
-            return None;
-        }
-        let message = match pardon(tree, chain, UNNAMED_CONTROL) {
-            Some(true) => return None,
-            Some(false) => format!("`a11y-ok({UNNAMED_CONTROL})` needs a reason: `// a11y-ok({UNNAMED_CONTROL}): why`"),
-            None => format!("this {role} has no name: give it `.label(\"...\")`, or text"),
-        };
-        Some(Finding { rule: UNNAMED_CONTROL, wcag: "4.1.2", place: chain.place.clone(), message })
+        self.silent(id, way).then_some(role)
     }
 
     /// Whether the element of `id` surely has no name and no text, in itself, in what is inside it, or in what goes on
     /// with it.
-    fn silent(&self, id: usize) -> bool {
+    fn silent(&self, id: usize, way: Option<usize>) -> bool {
+        let first = id;
         let mut todo = self.gone_on_with(id);
         let whole: HashSet<usize> = todo.iter().copied().collect();
         let mut seen = HashSet::new();
@@ -149,14 +171,19 @@ impl<'t> Rules<'t> {
             }
             let from = self.tree.origins(id);
             let quiet_start = match &chain.start {
-                Start::Builder { name, .. } => SILENT.contains(&name.as_str()),
+                Start::Builder { name, args } => {
+                    SILENT.contains(&name.as_str()) || (TEXTS.contains(&name.as_str()) && args.first().is_some_and(blank))
+                }
                 Start::Function { .. } | Start::Element { .. } => true,
                 Start::Unknown { .. } => false,
             };
             if !quiet_start || !from.complete || chain.handed_on || !chain.calls.iter().all(|c| self.quiet_call(c, &mut todo)) {
                 return false;
             }
-            todo.extend(from.chains);
+            match way {
+                Some(way) if id == first => todo.push(way),
+                _ => todo.extend(from.chains),
+            }
         }
         true
     }
@@ -193,7 +220,9 @@ impl<'t> Rules<'t> {
 
     /// Whether `call` gives no name by itself. The elements it adds go on `todo`.
     fn quiet_call(&self, call: &Call, todo: &mut Vec<usize>) -> bool {
-        let names = NAMING.iter().any(|n| call.name.contains(n)) && !NO_NAME.contains(&call.name.as_str());
+        // Rune trims a name, and a blank one is none: `.label("")`.
+        let given_blank = !call.args.is_empty() && call.args.iter().all(blank);
+        let names = NAMING.iter().any(|n| call.name.contains(n)) && !NO_NAME.contains(&call.name.as_str()) && !given_blank;
         if names || self.own.contains(call.name.as_str()) {
             return false;
         }
@@ -207,6 +236,11 @@ impl<'t> Rules<'t> {
             !a.elements.is_empty() || (!adds && a.kind != ArgKind::Closure)
         })
     }
+}
+
+/// Whether an argument is a string literal with nothing in it but white space.
+fn blank(arg: &Arg) -> bool {
+    matches!(&arg.kind, ArgKind::Text(t) if t.trim().is_empty())
 }
 
 fn add(to: &mut [Vec<usize>], at: usize, id: usize) {

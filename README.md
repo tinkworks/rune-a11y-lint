@@ -16,7 +16,7 @@ is only compiled for tests isn't checked.
 
 | Rule | Finds | WCAG |
 | --- | --- | --- |
-| `unnamed-control` | a control (by its role, or because it is pressed) with no label and no text inside it | 4.1.2 |
+| `unnamed-control` | a control (by its role, or because it is pressed) with no label and no text inside it, or only a blank one (after trimming); a function with several ways out is judged on each | 4.1.2 |
 
 A place that is right on purpose carries `// a11y-ok(<rule>): <why>` on its first line or in the comment right above it.
 Without a reason it stays a finding.

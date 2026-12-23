@@ -1,4 +1,4 @@
-//! `unnamed-control` finds seven mistakes here.
+//! `unnamed-control` finds twelve mistakes here.
 use rune::{El, col, el, icon, row, text};
 
 fn button(key: &str) -> El {
@@ -22,4 +22,31 @@ fn view(s: &State) -> El {
         .child(button("g").child(icon(SAVE, 16.0)))
         // a11y-ok(unnamed-control)
         .child(button("f"))
+}
+
+// A blank name is none: Rune trims it.
+fn blank() -> El {
+    col()
+        .child(button("a").label(""))
+        .child(button("b").label("  "))
+        .child(button("c").child(text("")))
+}
+
+// One way out that is a control without a name is enough, where the function is used.
+fn way(n: u8) -> El {
+    match n {
+        0 => row().role("button"),
+        _ => row().role("link"),
+    }
+}
+
+fn early(on: bool) -> El {
+    if on {
+        return row().role("button");
+    }
+    row().role("button").label("a")
+}
+
+fn used() -> El {
+    col().child(way(1)).child(early(true))
 }
