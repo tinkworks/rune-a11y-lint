@@ -55,16 +55,25 @@ name them, or hold an element that came in as a parameter. Measured 2026-12-21 o
 
 `--base REV` compares the working tree with the commit where it left `REV` (their merge base) and reads only the `.rs`
 files under the root that differ, with those that git doesn't know yet. It reports a finding when the change adds the line
-where the element begins, or that of a call on it. It needs `git`, and enough history to hold that commit.
+where the element begins, or that of a call on it, also when a variable or a helper in a changed file holds that part of
+it. It needs `git`, and enough history to hold that commit.
 
-What the other files hold is out of sight, so it says less than a full check, and in one case more:
+What the other files hold is out of sight, so it says less than a full check, and in two cases more:
 
 - `missing-glyph`, and a control that can't take focus, are never reported: a font, or how the app moves the focus, may be set
   in another file.
-- A mistake that a removed line leaves behind isn't on an added line. It is counted on standard error with the others that
-  aren't shown.
+- A mistake that a removed line leaves behind isn't on an added line, and neither is one left by new content on a line of its
+  own: an `icon(SAVE)` in place of the `text("Save")` that named a button. It is counted on standard error with the others
+  that aren't shown.
+- An element that a function returns is judged where it is used. When that is only in files that weren't read, a mistake in
+  the function isn't reported.
 - A method of the app's own that is defined in a file that wasn't read looks like one of Rune's that gives no name. If it
   does, name it in the config.
+- An element that is hidden, or is inside a control, only where a function around it is called from a file that wasn't read
+  looks as if it isn't. Nearly every view is in a function that returns it, so silence there would leave little to report. A
+  comment `// a11y-ok(<rule>): hidden by its caller` settles it.
+
+Whether a changed file is only for tests is known: the files of the modules around it are read for their `mod` lines.
 
 A change that touches no view was not checked, and that is exit code 3, not 0: a job that runs on every change lets 3 pass.
 It takes 19 ms (the median of 41 runs, the slowest 24 ms) on tinkworks/waaagh at `c3eb677`, 857 files, after
@@ -104,6 +113,9 @@ the files it is given:
 - each **chain**: how it begins (a builder, a function of the tree, a variable, or out of sight), its calls in order,
   each argument with its place, its string literals and the elements in it, and the function around it. A call such as
   `.label("Save")` on something out of sight is listed too, with its start marked unknown;
+- for an argument that is the name of a constant or a variable, the string literals that this may hold, with their places
+  (`named`): `"Save"` of `text(SAVE)`. A parameter, a name that two constants share, a constant named by the path of
+  its re-export or in another crate, and a string changed in place (`push_str`) give none;
 - whether it goes into another element as it is (`used`), or is **handed on** to a function, a tuple or a struct, where
   more may happen to it. Then no rule reports it. A list in a variable is followed if it is only filled and given to
   `.children()`;

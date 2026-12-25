@@ -65,9 +65,9 @@ fn main() -> ExitCode {
     let mut findings = if cli.chains { Vec::new() } else { rules::check(&tree) };
     if let Some(change) = &change {
         let all = findings.len();
-        findings.retain(|f| {
-            let added = tree.files.get(f.place.file).and_then(|file| change.get(&file.path));
-            added.is_some_and(|added| rules::lines(&tree, f).iter().any(|l| added.iter().any(|a| a.contains(l))))
+        findings = rules::on_lines(&tree, findings, |file, line| {
+            let added = tree.files.get(file).and_then(|file| change.get(&file.path));
+            added.is_some_and(|added| added.iter().any(|a| a.contains(&line)))
         });
         eprintln!(
             "{} findings on lines the change doesn't add; what other files say wasn't read, so `missing-glyph` and a \

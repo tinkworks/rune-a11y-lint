@@ -121,25 +121,14 @@ pub fn check(tree: &Tree) -> Vec<Finding> {
     all
 }
 
-/// The lines that `finding` is about: where its element begins and each call on it, without what is inside it. For a
-/// mark without a reason, the mark's too.
-pub fn lines(tree: &Tree, finding: &Finding) -> Vec<usize> {
-    let mut lines = vec![finding.place.line];
-    if let Some(chain) = tree.chains.iter().find(|c| c.place == finding.place) {
-        let start = match &chain.start {
-            Start::Builder { args, .. } | Start::Function { args, .. } | Start::Unknown { args, .. } => args.as_slice(),
-            Start::Element { .. } => &[],
-        };
-        let args = start.iter().chain(chain.calls.iter().flat_map(|c| &c.args));
-        lines.extend(chain.calls.iter().map(|c| c.place.line));
-        lines.extend(args.filter(|a| a.elements.is_empty()).map(|a| a.place.line));
-    }
-    if finding.message == needs_a_reason(finding.rule) {
-        let text = tree.files.get(finding.place.file).map_or("", |f| f.text.as_str());
-        let above: Vec<&str> = text.lines().take(finding.place.line).collect();
-        lines.extend(marks(&above).map(|(at, _)| at + 1));
-    }
-    lines
+/// Those of `findings` in `tree` with a line that `added` accepts, given its file (an index into [`Tree::files`]) and its
+/// number: one where a part of the element begins, or a call on it, without what is inside it. The parts are all that a
+/// rule judges as one element, so they may be in a variable, or in a helper in another file. For a mark without a
+/// reason, the mark's line counts too.
+pub fn on_lines(tree: &Tree, findings: Vec<Finding>, added: impl Fn(usize, usize) -> bool) -> Vec<Finding> {
+    let rules = Rules::new(tree);
+    let touched = |f: &Finding| rules.lines(f).into_iter().any(|(file, line)| added(file, line));
+    findings.into_iter().filter(touched).collect()
 }
 
 /// A tree, and what the rules ask of it again and again.
@@ -175,6 +164,34 @@ impl<'t> Rules<'t> {
             }
         }
         rules
+    }
+
+    /// The lines of [`on_lines`], each with its file.
+    fn lines(&self, finding: &Finding) -> Vec<(usize, usize)> {
+        let tree = self.tree;
+        let mut places = vec![&finding.place];
+        let id = tree.chains.iter().position(|c| c.place == finding.place);
+        let mut seen = HashSet::new();
+        let mut todo = id.map_or_default(|id| self.gone_on_with(id));
+        while let Some(id) = todo.pop() {
+            let Some(chain) = tree.chains.get(id).filter(|_| seen.insert(id)) else { continue };
+            let start = match &chain.start {
+                Start::Builder { args, .. } | Start::Function { args, .. } | Start::Unknown { args, .. } => args.as_slice(),
+                Start::Element { .. } => &[],
+            };
+            let args = start.iter().chain(chain.calls.iter().flat_map(|c| &c.args));
+            places.push(&chain.place);
+            places.extend(chain.calls.iter().map(|c| &c.place));
+            places.extend(args.filter(|a| a.elements.is_empty()).map(|a| &a.place));
+            todo.extend(tree.origins(id).chains);
+        }
+        let mut lines: Vec<(usize, usize)> = places.into_iter().map(|p| (p.file, p.line)).collect();
+        if finding.message == needs_a_reason(finding.rule) {
+            let text = tree.files.get(finding.place.file).map_or("", |f| f.text.as_str());
+            let above: Vec<&str> = text.lines().take(finding.place.line).collect();
+            lines.extend(marks(&above).map(|(at, _)| (finding.place.file, at + 1)));
+        }
+        lines
     }
 
     /// A control that nothing names: no `.label()`, and no text inside it.

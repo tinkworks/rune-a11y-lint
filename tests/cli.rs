@@ -339,6 +339,79 @@ fn a_call_added_to_an_old_element_counts() {
     assert_eq!((code, out), (Some(1), vec!["3:9: heading-without-level".to_string()]));
 }
 
+/// A rule judges an element by all it goes on from, so a line added to any part of it counts.
+#[test]
+fn a_call_added_to_an_earlier_part_of_an_element_counts() {
+    let added = "\n        .role(\"heading\")";
+    let check = |name: &str, files: &[(&str, &str)]| {
+        let repo = Repo::new(name);
+        let write = |added: &str| files.iter().for_each(|(path, text)| repo.write(path, &text.replace("ADDED", added)));
+        write("");
+        repo.commit();
+        write(added);
+        let (code, out, err) = repo.check("HEAD");
+        assert_eq!(code, Some(1), "{name}: {err}");
+        out
+    };
+    let title = "fn title(s: &str) -> El {\n    text(s)ADDED\n}\n";
+    let view = "fn view() -> El {\n    col().child(title(\"Runs\"))\n}\n";
+    assert_eq!(check("helper", &[("app/src/ui.rs", &format!("{title}{view}"))]), ["6:17: heading-without-level"]);
+
+    let variable = "fn view() -> El {\n    let b = text(\"Runs\")ADDED;\n    let b = b.gap(1.0);\n    col().child(b)\n}\n";
+    assert_eq!(check("variable", &[("app/src/ui.rs", variable)]), ["4:13: heading-without-level"]);
+
+    // The finding is where the element begins, and the line in what goes on with it on some way.
+    let repo = Repo::new("later");
+    let later = |paint: &str| {
+        let change = format!("    if on {{\n        b = b\n            .gap(1.0){paint};\n    }}\n");
+        format!("fn view(on: bool) -> El {{\n    let mut b = el().key(\"a\");\n{change}    col().child(b)\n}}\n")
+    };
+    repo.write("app/src/ui.rs", &later(""));
+    repo.commit();
+    repo.write("app/src/ui.rs", &later("\n            .fill(RED)"));
+    let (code, out, err) = repo.check("HEAD");
+    assert_eq!((code, out), (Some(1), vec!["2:17: decoration-not-hidden".to_string()]), "{err}");
+}
+
+/// The added line is in the helper's file. The caller's changed too, but on another line.
+#[test]
+fn a_call_added_to_a_helper_in_another_file_counts() {
+    let repo = Repo::new("helper-file");
+    let title = |role: &str| format!("pub fn title(s: &str) -> El {{\n    text(s){role}\n}}\n");
+    let view = "use crate::parts::title;\nfn view() -> El {\n    col().child(title(\"Runs\"))\n}\n";
+    repo.write("app/src/parts.rs", &title(""));
+    repo.write("app/src/ui.rs", view);
+    repo.commit();
+    repo.write("app/src/parts.rs", &title("\n        .role(\"heading\")"));
+    repo.write("app/src/ui.rs", &format!("{view}// more\n"));
+    let (code, out, err) = repo.check("HEAD");
+    assert_eq!((code, out), (Some(1), vec!["3:17: heading-without-level".to_string()]), "{err}");
+}
+
+/// What says that a file is only for tests is in the file of a module around it, which didn't change.
+#[test]
+fn a_changed_file_that_is_only_for_tests_is_not_checked() {
+    let repo = Repo::new("test-module");
+    repo.write("app/src/lib.rs", "mod ui;\n#[cfg(test)]\nmod support;\n");
+    repo.write("app/src/ui/mod.rs", "#[cfg(test)]\nmod fixtures;\nmod list;\n");
+    repo.commit();
+    repo.write("app/src/ui/fixtures.rs", OLD);
+    repo.write("app/src/support/deep/views.rs", OLD);
+    let (code, out, err) = repo.check("HEAD");
+    assert_eq!((code, out), (Some(3), vec![]), "{err}");
+
+    repo.write("app/src/ui/list.rs", OLD);
+    let (code, out, _) = repo.check("HEAD");
+    assert_eq!((code, out), (Some(1), vec!["3:16: unnamed-image".to_string()]));
+
+    // Then it can't be told.
+    repo.write("app/src/ui/mod.rs", "mod fixtures");
+    repo.commit();
+    repo.write("app/src/ui/fixtures.rs", NEW);
+    let (code, _, err) = repo.check("HEAD");
+    assert!(code == Some(2) && err.contains("mod.rs"), "{err}");
+}
+
 /// A font may be named in a file that wasn't read, so nothing is said about a glyph.
 #[test]
 fn what_other_files_may_say_is_out_of_sight() {
