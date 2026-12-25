@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rune_a11y_lint::{Names, read};
+use rune_a11y_lint::{Names, Tree, read};
 
+mod scoreboard;
 mod stripped;
 
 /// The exit code, standard output and standard error of a run in `tests/fixtures`.
@@ -441,4 +442,83 @@ fn a_change_without_a_view_is_not_a_pass() {
     assert_eq!((code, out), (Some(2), vec![]));
     assert!(err.contains("git: ") && err.contains("no-such-commit") && err.contains("nothing was checked"), "{err}");
     assert_eq!(repo.check_at("no-such-directory", "HEAD").0, Some(2));
+}
+
+/// An app for the scoreboard, read from a directory of its own, and the index of the chain that begins with `start`.
+fn scoreboard_app(name: &str) -> (PathBuf, Tree, impl Fn(&str) -> usize + use<>) {
+    let root = scratch(name);
+    let source = "fn chip() -> El { row().focusable(true) }\n\
+        fn view() -> El {\n    col()\n        .child(chip())\n        .child(canvas(draw).key(\"plot\"))\n        \
+        .child(area().role(\"textbox\"))\n        .child(text(\"Total\").role(\"heading\"))\n}\n";
+    std::fs::write(root.join("lib.rs"), source).expect("write a file");
+    let tree = read(&root, &Names::default()).expect("it parses");
+    let starts: Vec<String> = tree.chains.iter().map(|c| tree.text(&c.place).to_owned()).collect();
+    let at = move |start: &str| starts.iter().position(|s| s.starts_with(start)).expect("a chain that begins so");
+    (root, tree, at)
+}
+
+#[test]
+fn the_scoreboard_marks_each_element_where_it_is_written() {
+    let (root, tree, at) = scoreboard_app("scoreboard-mark");
+    let [(path, text)] = &scoreboard::mark(&tree)[..] else { panic!("one file") };
+    assert_eq!(path, &root.join("lib.rs"));
+    let has = |s: String| assert!(text.contains(&s), "{s} in {text}");
+    has(format!(".child(crate::a11y_site({}, true, chip()))", at("chip()")));
+    // Not exposed by itself: a key of its own would put it in the tree.
+    has(format!("crate::a11y_site({}, false, canvas(draw).key(\"plot\"))", at("canvas")));
+    // The lines stay, so that the audit's build errors point at the app's.
+    let whole = std::fs::read_to_string(path).expect("read it");
+    assert_eq!(text.lines().count(), whole.lines().count());
+    read_marked(&root, text);
+}
+
+/// The marked copy still parses.
+fn read_marked(root: &Path, text: &str) {
+    std::fs::write(root.join("lib.rs"), text).expect("write a file");
+    read(root, &Names::default()).expect("the marked copy parses");
+}
+
+#[test]
+fn the_scoreboard_says_which_findings_only_one_of_the_two_has() {
+    let (_, tree, at) = scoreboard_app("scoreboard-score");
+    let (chip, plot) = (at("chip()"), at("canvas"));
+    let both = |line: &str| format!("{}\n{}\n", line.replace("PASS", "plain"), line.replace("PASS", "marked"));
+    let scene = both("scene\tPASS\thome");
+    let focus = both(&format!("issue\tPASS\thome\tfocus-role-mismatch\tgroup\t\tfocusable\t{chip}"));
+
+    let image = both(&format!("issue\tPASS\thome\tunnamed-image\timage\tplot\tno name\t{plot}"));
+    let all = scoreboard::score(&tree, &format!("{scene}{focus}{image}")).expect("an answer");
+    assert_eq!(all.missing(), 0, "{}", all.show());
+
+    // Drawn without a finding is a false positive; never drawn says nothing about it. Both are missing.
+    let drawn = scoreboard::score(&tree, &format!("{scene}{focus}drawn\t{plot}\n")).expect("an answer");
+    assert!(drawn.missing() == 1 && drawn.show().contains("lib.rs:5:16: drawn, but not reported"), "{}", drawn.show());
+    let not = scoreboard::score(&tree, &format!("{scene}{focus}")).expect("an answer");
+    assert!(not.missing() == 1 && not.show().contains("lib.rs:5:16: in no scene"), "{}", not.show());
+
+    let other =
+        both("issue\tPASS\thome\tunnamed-control\ttext-input\tnote\tno name\t") + &both("issue\tPASS\thome\tsmall-target\tlink\t\tsmall\t");
+    let shown = scoreboard::score(&tree, &format!("{scene}{focus}{image}{other}")).expect("an answer").show();
+    for line in [
+        "| Together | 2 | 2 | 3 | 67% |",
+        "1 scenes. With the audit's other rules: 2 of 4 places, 50%.",
+        "not seen from source: unnamed-control: place unknown: the text-input \"note\"",
+        "no such rule here: small-target: place unknown: a link without a key",
+        "no such rule in the audit: heading-without-level: 1 findings",
+    ] {
+        assert!(shown.contains(line), "{line} in {shown}");
+    }
+}
+
+#[test]
+fn the_scoreboard_gives_no_answer_from_an_audit_it_cannot_trust() {
+    let (_, tree, _) = scoreboard_app("scoreboard-refuses");
+    let refuses = |audit: &str, why: &str| {
+        let said = scoreboard::score(&tree, audit).map(|s| s.show()).expect_err("no answer");
+        assert!(said.contains(why), "{said}");
+    };
+    refuses("", "no scene was drawn");
+    refuses("scene\tplain\thome\n", "in the scene home");
+    refuses("scene\tplain\thome\nscene\tmarked\thome\nissue\tmarked\thome\tsmall-target\tlink\t\tsmall\t\n", "in the scene home");
+    refuses("drawn\t9999\n", "not a line of the audit");
 }

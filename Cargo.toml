@@ -37,9 +37,9 @@ missing_panics_doc = "allow"
 needless_pass_by_value = "allow"
 format_push_string = "allow"
 
-# Fixtures are read by the tests, never compiled.
+# Fixtures are read by the tests, never compiled. The scoreboard's files are compiled into a copy of mek's app.
 [package.metadata.cargo-shear]
-ignored-paths = ["tests/fixtures/**/*.rs"]
+ignored-paths = ["scripts/scoreboard/*.rs", "tests/fixtures/**/*.rs"]
 
 [profile.dev]
 debug = "line-tables-only"
