@@ -22,6 +22,9 @@ pub struct Names {
     /// Methods of an element that other types have too, such as `label`. A call to one with an argument is listed
     /// where its start can't be seen, but what it is called on isn't taken for an element.
     pub shared: BTreeSet<String>,
+    /// How the names of more such methods begin: `on_` lists `.on_drag(..)` and `.on_visibility(..)` as if each were in
+    /// [`Names::shared`]. Empty by default.
+    pub shared_prefixes: BTreeSet<String>,
 }
 
 const BUILDERS: &[&str] = &[
@@ -79,11 +82,23 @@ const SHARED: &[&str] = &["description", "description_static", "help", "key", "l
 impl Default for Names {
     fn default() -> Self {
         let set = |names: &[&str]| names.iter().map(|n| (*n).to_string()).collect();
-        Names { library: "rune".into(), element: "El".into(), builders: set(BUILDERS), methods: set(METHODS), shared: set(SHARED) }
+        Names {
+            library: "rune".into(),
+            element: "El".into(),
+            builders: set(BUILDERS),
+            methods: set(METHODS),
+            shared: set(SHARED),
+            shared_prefixes: BTreeSet::new(),
+        }
     }
 }
 
 impl Names {
+    /// Whether `method` is one that other types have too.
+    pub(crate) fn is_shared(&self, method: &str) -> bool {
+        self.shared.contains(method) || self.shared_prefixes.iter().any(|p| method.starts_with(p.as_str()))
+    }
+
     /// What `ty` says about elements.
     pub(crate) fn returns(&self, ty: &syn::ReturnType) -> Returns {
         let syn::ReturnType::Type(_, ty) = ty else { return Returns::Other };
@@ -311,6 +326,21 @@ impl Table {
         let full = Self::full(here, written);
         let (last, before) = full.split_last()?;
         if let [one] = Self::free(&self.free, here, last, before, false).as_slice() { Some(one.id) } else { None }
+    }
+
+    /// [`Table::function`], or the one method that `written` names by its type: `State::save`, which takes `self`.
+    pub(crate) fn function_or_method(&self, here: &Here<'_>, written: &[String]) -> Option<usize> {
+        let full = Self::full(here, written);
+        let (last, before) = full.split_last()?;
+        let Some(of) = before.last() else { return self.function(here, written) };
+        let mut found = Self::free(&self.free, here, last, before, true);
+        found.extend(Self::free(&self.methods, here, last, before, true));
+        match found.as_slice() {
+            [one] => Some(one.id),
+            // A module may re-export a function of another one. A type doesn't.
+            [] if !of.starts_with(char::is_uppercase) => self.function(here, written),
+            _ => None,
+        }
     }
 
     /// The string literal of the one constant that the path `written` names. `imports` are those of each file.

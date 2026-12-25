@@ -96,7 +96,10 @@ The library reads the chains, and other tools for Rune can use it. `read(root, &
 
 - each **chain**: how it begins (a builder, a function of the tree, a variable, or out of sight), its calls in order,
   each argument with its place, its string literals and the elements in it, and the function around it. A call such as
-  `.label("Save")` on something out of sight is listed too, with its start marked unknown;
+  `.label("Save")` on something out of sight is listed too, with its start marked unknown. `Names::shared_prefixes` lists
+  more of these by how their names begin: with `on_`, `app.on_visibility(save)`;
+- for an argument that names a function or method of the tree (`save`, `Self::save`, `State::save`) or a closure held by a
+  variable, which one it is (`function`). A name that several share gives none;
 - for an argument that is the name of a constant or a variable, the string literals that this may hold, with their places
   (`named`): `"Save"` of `text(SAVE)`. A parameter, a name that two constants share, a constant named by the path of
   its re-export or in another crate, and a string changed in place (`push_str`) give none;

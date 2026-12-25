@@ -1502,7 +1502,7 @@ impl Walker<'_> {
         let end = names.iter().rposition(|n| !PASS.contains(&n.as_str())).map_or(0, |i| i + 1);
         let strong = names.iter().any(|n| self.names.methods.contains(n) || self.table.method(n) != Called::Other);
         let listed = |w: &Self, i: usize, m: &syn::ExprMethodCall| {
-            names.get(i).is_some_and(|n| w.names.methods.contains(n) || (!m.args.is_empty() && w.names.shared.contains(n)))
+            names.get(i).is_some_and(|n| w.names.methods.contains(n) || (!m.args.is_empty() && w.names.is_shared(n)))
         };
         let own = |w: &Self, i: usize| if let Some(n) = names.get(i) { w.table.method(n) } else { Called::Other };
         let first = calls.iter().enumerate().position(|(i, m)| listed(self, i, m) || own(self, i) != Called::Other);
@@ -1624,6 +1624,7 @@ impl Walker<'_> {
                 }
             }
             let kind = self.kind(e);
+            let function = self.function_named(e);
             let mut named = Vec::new();
             if let ArgKind::Name(_) = kind {
                 named.extend(v.texts.iter().filter_map(|&t| self.texts.get(t)).cloned());
@@ -1637,7 +1638,7 @@ impl Walker<'_> {
                 .collect();
             elements.extend(inside);
             let end = comma.map_or(at.end, |c| c.span);
-            out.push(Arg { place: self.arg_place(e, from, end), kind, strings, named, elements });
+            out.push(Arg { place: self.arg_place(e, from, end), kind, strings, named, function, elements });
             from = end;
         }
         self.in_macro = in_macro;
@@ -1681,6 +1682,21 @@ impl Walker<'_> {
                 _ => ArgKind::Other,
             },
             _ => ArgKind::Other,
+        }
+    }
+
+    /// The function that the argument `e` names, looked through as [`Walker::kind`] does.
+    fn function_named(&self, e: &Expr) -> Option<usize> {
+        match e {
+            Expr::Paren(p) => self.function_named(&p.expr),
+            Expr::Group(g) => self.function_named(&g.expr),
+            Expr::Reference(r) => self.function_named(&r.expr),
+            // `<Save as Named>::run` says more than its path.
+            Expr::Path(p) if p.qself.is_none() => match p.path.get_ident().and_then(|i| self.variable(&i.to_string())) {
+                Some(held) => held.closure,
+                None => self.table.function_or_method(&self.here()?, &written(&p.path)),
+            },
+            _ => None,
         }
     }
 

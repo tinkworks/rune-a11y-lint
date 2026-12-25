@@ -172,6 +172,10 @@ pub struct Arg {
     /// constants it may be) and where its value holds none in sight. Like `strings`, these needn't be all: after
     /// `let t = if open { "Less" } else { more() }` only `"Less"` is seen.
     pub named: Vec<Text>,
+    /// The function that it names, when [`Arg::kind`] is [`ArgKind::Name`]: an index into [`Tree::functions`]. A function
+    /// or method of the tree (`save`, `Self::save`, `State::save`), or a closure held by a variable. `None` where the name
+    /// can't be told: several functions share it, or a parameter hides it.
+    pub function: Option<usize>,
     /// The chains whose elements it gives: written in it, or held by a variable it names.
     pub elements: Vec<usize>,
 }
