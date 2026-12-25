@@ -157,6 +157,114 @@ fn a_helper_gives_the_chains_it_returns() {
     assert_eq!(t.elements().count(), 0, "each is returned, and may be gone on with");
 }
 
+/// What each function of `files` returns, by its name.
+fn returned(files: &[(&str, &str)], name: &str) -> Returns {
+    let t = tree(files);
+    let mut found = t.functions.iter().filter(|f| f.name == name);
+    let first = found.next().unwrap_or_else(|| panic!("no function {name:?}"));
+    assert!(found.next().is_none(), "two functions {name:?}");
+    first.returns
+}
+
+#[test]
+fn another_name_of_the_element_s_type_is_followed() {
+    for name in ["type Ui = El;", "use rune::El as Ui;", "use rune::{row, El as Ui};", "type Ui = Last; type Last = Mid; type Mid = El;"] {
+        let t = one(&format!(
+            "{name}
+            fn toolbar() -> Ui {{ row().key(\"bar\") }}
+            fn maybe() -> Option<Ui> {{ None }}
+            fn view(given: Ui) -> El {{ given.key(\"given\"); toolbar().key(\"view\") }}"
+        ));
+        let returns: Vec<Returns> = t.functions.iter().map(|f| f.returns).collect();
+        assert_eq!(returns, [Returns::Element, Returns::Holds, Returns::Element], "{name}");
+        assert!(keyed(&t, "bar").1.returned, "{name}");
+        assert!(matches!(&keyed(&t, "given").1.start, Start::Element { .. }), "{name}");
+        let Start::Function { function: Some(0), .. } = keyed(&t, "view").1.start else { panic!("{name}: a helper starts it") };
+    }
+    let t = one("type Ui = El; impl Named for Ui { fn named(&self) {} } fn view() -> Ui { Ui::new().key(\"new\") }");
+    assert!(t.functions[0].on_element, "it is a method of the element");
+    assert!(matches!(&keyed(&t, "new").1.start, Start::Builder { name, .. } if name == "El::new"));
+}
+
+#[test]
+fn another_name_of_a_type_with_an_element_in_it_is_followed() {
+    assert_eq!(returned(&[("src/ui.rs", "type All = Vec<Ui>; type Ui = El; fn f() -> All { all() }")], "f"), Returns::Holds);
+}
+
+#[test]
+fn another_name_of_the_element_s_type_is_found_in_its_module() {
+    for ui in ["pub type Ui = El;", "pub use rune::El as Ui;"] {
+        for (lib, uses) in [
+            ("", "use crate::ui::Ui; fn f() -> Ui { row() }"),
+            ("", "use crate::ui::Ui as View; fn f() -> View { row() }"),
+            ("", "use crate::ui; fn f() -> ui::Ui { row() }"),
+            ("", "use crate::ui::*; fn f() -> Ui { row() }"),
+            ("", "use super::ui::{self as u}; fn f() -> u::Ui { row() }"),
+            ("", "use crate::ui::Ui; mod inner { use super::*; fn f() -> Ui { row() } }"),
+            ("pub use ui::Ui;", "fn f() -> crate::Ui { row() }"),
+            ("pub use ui::*;", "use crate::Ui; fn f() -> Ui { row() }"),
+            ("pub mod all { pub use crate::ui; }", "use crate::all::ui::Ui; fn f() -> Ui { row() }"),
+        ] {
+            let files = [("app/src/lib.rs", lib), ("app/src/ui.rs", ui), ("app/src/list.rs", uses)];
+            assert_eq!(returned(&files, "f"), Returns::Element, "{ui} {lib} {uses}");
+        }
+    }
+}
+
+#[test]
+fn a_circle_of_globs_hides_no_name_a_later_glob_brings() {
+    for globs in ["pub use list::*; pub use ui::*;", "pub use ui::*; pub use list::*;"] {
+        let list = "use super::*; fn f() -> Ui { row() }";
+        let files = [("app/src/lib.rs", globs), ("app/src/ui.rs", "pub type Ui = El;"), ("app/src/list.rs", list)];
+        assert_eq!(returned(&files, "f"), Returns::Element, "{globs}");
+    }
+}
+
+#[test]
+fn a_binary_s_import_from_its_library_hides_no_name() {
+    let list = ("app/src/list.rs", "fn f() -> crate::Ui { row() }");
+    let ui = ("app/src/ui.rs", "pub type Ui = El;");
+    let lib = ("app/src/lib.rs", "pub use ui::Ui;");
+    let files = [lib, ("app/src/main.rs", "use app::Ui;"), ui, list];
+    assert_eq!(returned(&files, "f"), Returns::Element);
+    let files = [lib, ("app/src/main.rs", "struct Ui;"), ui, list];
+    assert_eq!(returned(&files, "f"), Returns::Other, "a type of its own disagrees");
+    let files = [("app/src/lib.rs", "#[cfg(a)] pub use ui::Ui; #[cfg(b)] pub use other::Ui;"), ui, list];
+    assert_eq!(returned(&files, "f"), Returns::Other, "two of one file disagree");
+}
+
+#[test]
+fn an_impl_for_a_name_in_another_module_is_the_element_s() {
+    for (owner, is) in [("ui::Ui", true), ("crate::ui::Ui", true), ("rune::El", true), ("ui::Row", false), ("Ui", false)] {
+        let list = format!("use crate::ui; impl Named for {owner} {{ fn named(&self) {{}} }}");
+        let t = tree(&[("app/src/ui.rs", "pub type Ui = El; pub struct Row;"), ("app/src/list.rs", &list)]);
+        let named = t.functions.iter().find(|f| f.name == "named").expect("the method is read");
+        assert_eq!(named.on_element, is, "{owner}");
+    }
+}
+
+#[test]
+fn a_type_of_the_same_name_is_not_the_element_s() {
+    for uses in [
+        "fn f() -> Ui { ui() }",
+        "struct Ui; fn f() -> Ui { ui() }",
+        "use crate::ui::*; struct Ui; fn f() -> Ui { ui() }",
+        "use other::Ui; fn f() -> Ui { ui() }",
+        "mod inner { use rune::El as Ui; } use other::Ui; fn f() -> Ui { ui() }",
+        "fn f() -> Ui { type Ui = El; ui() }",
+        "#[cfg(a)] type Ui = El; #[cfg(b)] type Ui = u8; fn f() -> Ui { ui() }",
+        // Circles end.
+        "type Ui = Other; type Other = Ui; fn f() -> Ui { ui() }",
+        "use self::a::*; mod a { pub use super::b::*; } mod b { pub use super::a::*; } fn f() -> Ui { ui() }",
+        "use a::x as b; use b::x as a; fn f() -> a::Ui { ui() }",
+    ] {
+        let files = [("app/src/ui.rs", "pub type Ui = El;"), ("app/src/list.rs", uses), ("other/src/list.rs", "type Ui = El;")];
+        assert_eq!(returned(&files, "f"), Returns::Other, "{uses}");
+    }
+    let files = [("src/main.rs", "struct Ui; fn f() -> Ui { ui() }"), ("src/lib.rs", "pub type Ui = El;")];
+    assert_eq!(returned(&files, "f"), Returns::Other, "a binary's root isn't the library's");
+}
+
 #[test]
 fn a_closure_held_by_a_variable_is_a_function() {
     let t = one("fn view() -> El {
@@ -352,6 +460,7 @@ fn given_to(ring: &str) -> Tree {
 fn a_helper_that_only_adds_calls_goes_on_with_what_it_is_given() {
     for (ring, label) in [
         ("(e: El, n: u8) -> El { e }", Has::Never),
+        ("(e: Ui, n: u8) -> Ui { e.label(\"x\") }\ntype Ui = El;", Has::Always),
         ("(e: El, n: u8) -> El { e.px(n).label(\"x\") }", Has::Always),
         ("(mut e: El, n: u8) -> El { let w = n + 1; e = e.label(\"x\"); let b = e.px(w); b }", Has::Always),
         ("(e: El, n: u8) -> El { if n > 1 { e.label(\"x\") } else { e } }", Has::Sometimes),
@@ -397,6 +506,14 @@ fn a_helper_that_does_more_is_handed_the_element() {
         let (_, k) = keyed(&t, "k");
         assert!(k.handed_on, "{ring}");
     }
+}
+
+#[test]
+fn what_is_lent_to_a_helper_is_handed_on() {
+    let t = one("type Lent<'a> = &'a mut El;
+    fn ring(e: Lent) -> Lent { e.label(\"x\") }
+    fn view() -> El { let mut b = row().key(\"k\"); ring(&mut b); col().child(b) }");
+    assert!(keyed(&t, "k").1.handed_on);
 }
 
 #[test]

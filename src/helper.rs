@@ -8,13 +8,14 @@ use syn::visit::Visit;
 use syn::{Block, Expr, Stmt};
 
 use crate::names::Names;
+use crate::types::Around;
 use crate::walk::{idents, name_of, pat_name};
 
-/// The parameter of `sig`, not counting `self`, that every way out of `body` gives back.
-pub(crate) fn gives_back(names: &Names, sig: &syn::Signature, body: &Block) -> Option<usize> {
+/// The parameter of `sig`, written `around` there, not counting `self`, that every way out of `body` gives back.
+pub(crate) fn gives_back(names: &Names, around: Around<'_>, sig: &syn::Signature, body: &Block) -> Option<usize> {
     let syn::ReturnType::Type(_, given) = &sig.output else { return None };
     // What a reference is to may be changed in place.
-    let owned = |ty: &syn::Type| matches!(ty, syn::Type::Path(_)) && names.is_element(ty);
+    let owned = |ty: &syn::Type| matches!(ty, syn::Type::Path(_)) && names.is_element(around, ty);
     if sig.asyncness.is_some() || !owned(given) {
         return None;
     }

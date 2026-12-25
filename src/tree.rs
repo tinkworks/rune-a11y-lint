@@ -76,7 +76,8 @@ pub struct Param {
     pub ty: String,
 }
 
-/// What a function's return type says about elements.
+/// What a function's return type says about elements. Another name that the tree gives a type counts as that type:
+/// `type Ui = El;`, `use rune::El as Ui;`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Returns {

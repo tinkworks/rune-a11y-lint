@@ -17,6 +17,7 @@ mod names;
 pub mod rules;
 mod source;
 mod tree;
+mod types;
 mod walk;
 
 pub use names::Names;
