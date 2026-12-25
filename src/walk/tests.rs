@@ -558,6 +558,82 @@ fn a_constant_out_of_sight_gives_no_text_of_another() {
     assert_eq!(named(&t, "there"), ["List"]);
 }
 
+/// The last module of each path is also another's, which has a constant of that name.
+#[test]
+fn a_constant_is_found_by_its_whole_path() {
+    let row = |key: &str, path: &str| format!("fn {key}() -> El {{ row().key(\"{key}\").label({path}) }}\n");
+    let title = |text: &str| format!("pub const TITLE: &str = \"{text}\";\n");
+    let in_row = [
+        row("above", "super::super::TITLE"),
+        row("parent", "super::TITLE"),
+        row("beyond", "super::super::super::super::TITLE"),
+        row("whole", "crate::home::labels::TITLE"),
+        row("exported", "crate::settings::labels::TITLE"),
+        row("root", "crate::TITLE"),
+        row("type_there", "crate::home::labels::Bar::NAME"),
+        row("other_type", "crate::settings::labels::Bar::NAME"),
+    ]
+    .concat();
+    let imports = [
+        "use shared::labels::TITLE;\n",
+        &row("elsewhere", "TITLE"),
+        "use crate::home;\nuse home::labels as l;\n",
+        &row("twice", "l::TITLE"),
+    ]
+    .concat();
+    let own = [&title("Own"), &row("own", "TITLE"), "mod tests { use super::TITLE; ", &row("inner", "TITLE"), "}"].concat();
+    let t = tree(&[
+        ("a/src/lib.rs", "pub use labels::TITLE;"),
+        ("a/src/ui.rs", &title("App")),
+        ("a/src/ui/list.rs", &title("List")),
+        ("a/src/ui/list/row.rs", &in_row),
+        ("a/src/ui/own.rs", &own),
+        ("a/src/imports.rs", &imports),
+        ("a/src/home/labels.rs", &(title("Home") + "pub struct Bar;\nimpl Bar { pub const NAME: &str = \"Bar\"; }")),
+        ("a/src/settings/labels.rs", "pub use crate::texts::TITLE;"),
+        ("b/src/lib.rs", &title("Other crate")),
+    ]);
+    for (key, text) in [
+        ("above", "App"),
+        ("parent", "List"),
+        ("whole", "Home"),
+        ("type_there", "Bar"),
+        ("twice", "Home"),
+        ("own", "Own"),
+        ("inner", "Own"),
+    ] {
+        assert_eq!(named(&t, key), [text], "{key}");
+    }
+    for key in ["beyond", "exported", "root", "other_type", "elsewhere"] {
+        assert!(named(&t, key).is_empty(), "{key}");
+    }
+}
+
+#[test]
+fn a_block_s_constant_may_name_a_later_one() {
+    let body = "const A: &str = B; const B: &str = SAVE; const SAVE: &str = \"Inner\"; let t = A;";
+    assert_eq!(label_after(body), ["Inner"]);
+    assert!(label_after("const A: &str = SAVE; const SAVE: &str = A; let t = A;").is_empty(), "a circle");
+}
+
+#[test]
+fn a_string_changed_in_place_gives_no_text_however_it_came() {
+    let view = |inputs: &str, body: &str| named(&one(&format!("fn view({inputs}) -> El {{ {body} }}")), "k");
+    let ends = "t = \"Less\".into(); t.push_str(more); row().key(\"k\").label(t)";
+    for (inputs, body) in [
+        ("mut t: String", ends.to_string()),
+        ("", format!("let (mut t, n) = both(); {ends}")),
+        ("", format!("match both() {{ (mut t, n) => {{ {ends} }} }}")),
+        ("", format!("for mut t in all {{ return {{ {ends} }}; }} row()")),
+    ] {
+        assert!(view(inputs, &body).is_empty(), "{inputs} {body}");
+    }
+    // Given another text only.
+    let ends = "t = \"Less\".into(); row().key(\"k\").label(t)";
+    assert_eq!(view("mut t: String", ends), ["Less"]);
+    assert_eq!(view("", &format!("let (mut t, n) = both(); {ends}")), ["Less"]);
+}
+
 #[test]
 fn a_function_in_a_function_sees_the_constants_around_it() {
     let t = one("const S: &str = \"A\";

@@ -585,7 +585,7 @@ impl<'ast> Visit<'ast> for Listed<'_> {
     }
 }
 
-/// Whether the code after `let mut name = ..` changes `name` in place, other than by `name = ..`.
+/// Whether the code that sees `mut name` changes `name` in place, other than by `name = ..`.
 struct InPlace<'a> {
     name: &'a str,
     /// Whether what is being read is changed.
@@ -669,15 +669,6 @@ fn idents(tokens: &TokenStream) -> Vec<proc_macro2::Ident> {
         }
     }
     found
-}
-
-/// The name of `let mut name`.
-fn mut_name(pat: &Pat) -> Option<String> {
-    match pat {
-        Pat::Ident(i) if i.mutability.is_some() => pat_name(pat),
-        Pat::Type(t) => mut_name(&t.pat),
-        _ => None,
-    }
 }
 
 /// The variable that `e` is.
@@ -882,19 +873,28 @@ impl Walker<'_> {
         self.variables.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v)
     }
 
-    /// Brings the names of `pat` into sight, holding `v` when it is only a name.
-    fn bind(&mut self, pat: &Pat, v: Value) {
+    /// Brings the names of `pat` into sight, holding `v` when it is only a name. `after` is the code that sees them;
+    /// without it, one that is `mut` is taken to be changed in place.
+    fn bind(&mut self, pat: &Pat, mut v: Value, after: Option<&[Stmt]>) {
+        let in_place = |i: &syn::PatIdent| i.mutability.is_some() && after.is_none_or(|a| InPlace::changes(&i.ident.to_string(), a));
         match pat {
-            Pat::Ident(i) if i.subpat.is_none() => self.variables.push((i.ident.to_string(), v)),
+            Pat::Ident(i) if i.subpat.is_none() => {
+                v.in_place = in_place(i);
+                if v.in_place {
+                    v.texts.clear();
+                }
+                self.variables.push((i.ident.to_string(), v));
+            }
             Pat::Type(t) => {
                 let v = if !v.element && self.names.is_element(&t.ty) { Value::unseen() } else { v };
-                self.bind(&t.pat, v);
+                self.bind(&t.pat, v, after);
             }
             _ => {
                 self.hand_on(&v);
                 let mut names = Bound(Vec::new());
                 names.visit_pat(pat);
-                self.variables.extend(names.0.into_iter().map(|n| (n, Value::default())));
+                self.variables
+                    .extend(names.0.into_iter().map(|i| (i.ident.to_string(), Value { in_place: in_place(i), ..Value::default() })));
             }
         }
     }
@@ -918,18 +918,41 @@ impl Walker<'_> {
         v
     }
 
-    fn statements(&mut self, all: &[Stmt]) -> Value {
-        let kept = std::mem::take(&mut self.kept);
-        let mut last = Value::default();
-        // A constant is in sight in the whole block.
+    /// Brings the constants of a block into sight. Each is so in the whole block, for one written before it too.
+    fn block_constants(&mut self, all: &[Stmt]) {
+        let mut named = Vec::new();
         for (name, value) in all.iter().filter_map(|s| if let Stmt::Item(i) = s { constant(i) } else { None }) {
             let texts = match held(value) {
                 Held::Text(s) => vec![self.keep_text(s)],
-                Held::Name(path) => self.texts_named(path),
+                Held::Name(path) => {
+                    named.push((self.variables.len(), path));
+                    Vec::new()
+                }
                 Held::Other => Vec::new(),
             };
             self.variables.push((name.to_string(), Value { constant: true, ..Value::text(texts) }));
         }
+        // One may name another that names a third. A circle never gets a text.
+        for _ in 0..names::MOST_NAMES {
+            let before = named.len();
+            named.retain(|&(at, path)| {
+                let texts = self.texts_named(path);
+                let found = !texts.is_empty();
+                if let Some((_, v)) = self.variables.get_mut(at) {
+                    v.texts = texts;
+                }
+                !found
+            });
+            if named.len() == before {
+                break;
+            }
+        }
+    }
+
+    fn statements(&mut self, all: &[Stmt]) -> Value {
+        let kept = std::mem::take(&mut self.kept);
+        let mut last = Value::default();
+        self.block_constants(all);
         for (i, s) in all.iter().enumerate() {
             self.kept = kept && i + 1 == all.len() && !matches!(s, Stmt::Item(_) | Stmt::Local(_));
             last = match s {
@@ -963,11 +986,7 @@ impl Walker<'_> {
                             self.variables = before;
                         }
                     }
-                    v.in_place = mut_name(&l.pat).is_some_and(|n| InPlace::changes(&n, after));
-                    if v.in_place {
-                        v.texts.clear();
-                    }
-                    self.bind(&l.pat, v);
+                    self.bind(&l.pat, v, Some(after));
                     Value::default()
                 }
                 Stmt::Item(i) => {
@@ -1040,7 +1059,7 @@ impl Walker<'_> {
             Expr::Closure(c) => self.closure(c, kept),
             Expr::Let(l) => {
                 let v = self.expr(&l.expr);
-                self.bind(&l.pat, v);
+                self.bind(&l.pat, v, None);
                 Value::default()
             }
             Expr::Return(r) => {
@@ -1169,7 +1188,7 @@ impl Walker<'_> {
             self.variables.clone_from(&before);
             let pattern = self.written(arm.pat.span());
             let v = self.inside(Within::Arm { value: value.clone(), pattern }, |w| {
-                w.bind(&arm.pat, Value::default());
+                w.bind(&arm.pat, Value::default(), None);
                 if let Pat::Guard(g) = &arm.pat {
                     w.decide(&g.guard);
                 }
@@ -1202,7 +1221,7 @@ impl Walker<'_> {
         self.enter_exit(label, true);
         let v = self.inside(Within::Loop { over }, |w| {
             if let Some(pat) = pat {
-                w.bind(pat, Value::default());
+                w.bind(pat, Value::default(), Some(&body.stmts));
             }
             w.block(body)
         });
@@ -1223,7 +1242,7 @@ impl Walker<'_> {
         let given_to = self.given_to.clone();
         self.inside(Within::Closure { given_to }, |w| {
             for pat in &c.inputs {
-                w.bind(pat, Value::default());
+                w.bind(pat, Value::default(), None);
             }
             let v = w.keep(&c.body, kept);
             w.put(&v, kept);
@@ -1260,7 +1279,7 @@ impl Walker<'_> {
         let names = before.len();
         let outer = self.enter(Some(id), true);
         for pat in &c.inputs {
-            self.bind(pat, Value::default());
+            self.bind(pat, Value::default(), None);
         }
         let v = self.expr(&c.body);
         self.give_back(v);
@@ -1699,7 +1718,7 @@ impl Walker<'_> {
         for input in &sig.inputs {
             if let syn::FnArg::Typed(t) = input {
                 let v = if self.names.is_element(&t.ty) { Value::unseen() } else { Value::default() };
-                self.bind(&t.pat, v);
+                self.bind(&t.pat, v, Some(&body.stmts));
             }
         }
         let v = self.block(body);
@@ -1725,11 +1744,11 @@ struct Outer {
 }
 
 /// The names a pattern brings into sight.
-struct Bound(Vec<String>);
+struct Bound<'a>(Vec<&'a syn::PatIdent>);
 
-impl<'ast> Visit<'ast> for Bound {
+impl<'ast> Visit<'ast> for Bound<'ast> {
     fn visit_pat_ident(&mut self, i: &'ast syn::PatIdent) {
-        self.0.push(i.ident.to_string());
+        self.0.push(i);
         visit::visit_pat_ident(self, i);
     }
 

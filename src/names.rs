@@ -153,6 +153,27 @@ impl Module {
         }
         Module { root: root.iter().collect(), path: inside }
     }
+
+    /// The path in its crate of the module that `written` names here. None where `super` leads out of the crate.
+    fn reach(&self, written: &[String]) -> Option<Vec<String>> {
+        let mut path = self.path.clone();
+        for (i, name) in written.iter().enumerate() {
+            match name.as_str() {
+                "crate" if i == 0 => path.clear(),
+                "self" if i == 0 => {}
+                "super" => {
+                    path.pop()?;
+                }
+                _ => path.push(name.clone()),
+            }
+        }
+        Some(path)
+    }
+}
+
+/// Whether a path that begins with `name` is in this crate, whatever is imported.
+fn from_here(name: &str) -> bool {
+    matches!(name, "crate" | "self" | "super")
 }
 
 /// The names a file imports.
@@ -243,7 +264,7 @@ pub(crate) struct Table {
 }
 
 /// Constants that name one another are followed this far, so a circle ends.
-const MOST_NAMES: usize = 8;
+pub(crate) const MOST_NAMES: usize = 8;
 
 /// Where a call is written.
 pub(crate) struct Here<'a> {
@@ -273,7 +294,7 @@ impl Table {
         if !found.is_empty() {
             return agreed(last, &found);
         }
-        let ours = before.first().is_none_or(|f| *f == names.library || matches!(f.as_str(), "crate" | "self" | "super"));
+        let ours = before.first().is_none_or(|f| *f == names.library || from_here(f));
         if ours && names.builders.contains(last) { Called::Builder(last.clone()) } else { Called::Other }
     }
 
@@ -292,15 +313,11 @@ impl Table {
         if let [one] = Self::free(&self.free, here, last, before, false).as_slice() { Some(one.id) } else { None }
     }
 
-    /// The string literal of the one constant that the path `written` names. `imports` are those of each file. Only one
-    /// where the path says: another of the same name says nothing about it, so one that is re-exported gives none.
+    /// The string literal of the one constant that the path `written` names. `imports` are those of each file.
     pub(crate) fn text(&self, here: Here<'_>, written: &[String], imports: &[Imports]) -> Option<usize> {
         let (mut here, mut written) = (here, written);
         for _ in 0..MOST_NAMES {
-            let full = Self::full(&here, written);
-            let (last, before) = full.split_last()?;
-            let found = Self::free(&self.constants, &here, last, before, true);
-            let [one] = found.as_slice() else { return None };
+            let one = self.constant(&here, written)?;
             match self.given.get(one.id)? {
                 Given::Text(text) => return Some(*text),
                 Given::Name(next) => written = next,
@@ -309,6 +326,57 @@ impl Table {
             here = Here { file: one.file, module: &one.module, owner: one.owner.as_deref(), imports: imports.get(one.file)? };
         }
         None
+    }
+
+    /// The one constant that the path `written` names. Only one where the whole path says: another of the same name says
+    /// nothing about it, so one that is named by the path of its re-export, or is in another crate, isn't found.
+    fn constant(&self, here: &Here<'_>, written: &[String]) -> Option<&Known> {
+        // One of this module goes first: the imports are the file's, and may be those of another module in it.
+        let mut found = self.at(here, written);
+        if found.is_empty() {
+            let full = Self::followed(here, written);
+            if full != written {
+                found = self.at(here, &full);
+            } else if !written.first().is_some_and(|f| from_here(f)) {
+                let globs = here.imports.globs.iter().map(|g| Self::followed(here, g));
+                found = globs.flat_map(|g| self.at(here, &[g.as_slice(), written].concat())).collect();
+                found.sort_by_key(|k| k.id);
+                found.dedup_by_key(|k| k.id);
+            }
+        }
+        if let [one] = found.as_slice() { Some(one) } else { None }
+    }
+
+    /// `written` with what its first name was imported as, and the first name of that: `use crate::ui; use ui::list;`.
+    fn followed(here: &Here<'_>, written: &[String]) -> Vec<String> {
+        let mut path = written.to_vec();
+        for _ in 0..MOST_NAMES {
+            let next = Self::full(here, &path);
+            // `use list::{self, TITLE}` says no more of `list`.
+            if next.first() == path.first() {
+                return next;
+            }
+            path = next;
+        }
+        path
+    }
+
+    /// The constants at `path`, read from the module `here` and with no import.
+    fn at(&self, here: &Here<'_>, path: &[String]) -> Vec<&Known> {
+        let Some((name, before)) = path.split_last() else { return Vec::new() };
+        let is = |k: &Known, owner: Option<&str>, module: Option<&[String]>| {
+            // A module's own constants are in its file: `main.rs` and `lib.rs` are both the root of a crate.
+            let near = k.file == here.file || k.module != *here.module;
+            k.owner.as_deref() == owner && k.module.root == here.module.root && Some(k.module.path.as_slice()) == module && near
+        };
+        let all = self.constants.get(name).map_or_default(Vec::as_slice).iter();
+        if before == ["Self"] {
+            return all.filter(|k| here.owner.is_some() && is(k, here.owner, Some(&here.module.path))).collect();
+        }
+        let module = here.module.reach(before);
+        // The last name may be a type's: `list::Row::NAME`.
+        let of_type = before.split_last().map(|(owner, before)| (owner.as_str(), here.module.reach(before)));
+        all.filter(|k| is(k, None, module.as_deref()) || of_type.as_ref().is_some_and(|(o, m)| is(k, Some(o), m.as_deref()))).collect()
     }
 
     /// Whether a method of the tree called `name` may be called on an element.
@@ -322,7 +390,7 @@ impl Table {
     }
 
     /// Those of `table` that `name` after the path `before` may be. With `strict`, only one where the path says: for
-    /// a constant, and for a builder's name, another of the same name somewhere else says nothing about it.
+    /// a builder's name, another of the same name somewhere else says nothing about it.
     fn free<'t>(table: &'t HashMap<String, Vec<Known>>, here: &Here<'_>, name: &str, before: &[String], strict: bool) -> Vec<&'t Known> {
         let all = table.get(name).map_or_default(Vec::as_slice);
         let pick = |keep: &dyn Fn(&Known) -> bool| -> Vec<&'t Known> {
@@ -347,7 +415,7 @@ impl Table {
             module => pick(&|k| k.owner.as_deref() == Some(module) || (plain(k) && k.module.path.last().is_some_and(|m| m == module))),
         };
         // A re-export: the name is the crate's own, but its function is in another module.
-        let own = before.first().is_some_and(|f| matches!(f.as_str(), "crate" | "self" | "super"));
+        let own = before.first().is_some_and(|f| from_here(f));
         if exact.is_empty() && own && !strict { pick(&plain) } else { exact }
     }
 }

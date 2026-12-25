@@ -69,7 +69,7 @@ The library reads the chains, and other tools for Rune can use it. `read(root, &
   `.label("Save")` on something out of sight is listed too, with its start marked unknown;
 - for an argument that is the name of a constant or a variable, the string literals that this may hold, with their places
   (`named`): `"Save"` of `text(SAVE)`. A parameter, a name that two constants share, a constant named by the path of
-  its re-export and a string changed in place (`push_str`) give none;
+  its re-export or in another crate, and a string changed in place (`push_str`) give none;
 - whether it goes into another element as it is (`used`), or is **handed on** to a function, a tuple or a struct, where
   more may happen to it. Then no rule reports it. A list in a variable is followed if it is only filled and given to
   `.children()`;
