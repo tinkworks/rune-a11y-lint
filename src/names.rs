@@ -292,13 +292,14 @@ impl Table {
         if let [one] = Self::free(&self.free, here, last, before, false).as_slice() { Some(one.id) } else { None }
     }
 
-    /// The string literal of the one constant that the path `written` names. `imports` are those of each file.
+    /// The string literal of the one constant that the path `written` names. `imports` are those of each file. Only one
+    /// where the path says: another of the same name says nothing about it, so one that is re-exported gives none.
     pub(crate) fn text(&self, here: Here<'_>, written: &[String], imports: &[Imports]) -> Option<usize> {
         let (mut here, mut written) = (here, written);
         for _ in 0..MOST_NAMES {
             let full = Self::full(&here, written);
             let (last, before) = full.split_last()?;
-            let found = Self::free(&self.constants, &here, last, before, false);
+            let found = Self::free(&self.constants, &here, last, before, true);
             let [one] = found.as_slice() else { return None };
             match self.given.get(one.id)? {
                 Given::Text(text) => return Some(*text),
@@ -320,8 +321,8 @@ impl Table {
         agreed(name, &self.methods.get(name).map_or_default(|m| m.iter().collect::<Vec<_>>()))
     }
 
-    /// Those of `table` that `name` after the path `before` may be. With `strict`, only one where the path says: the
-    /// name is a builder's too, and a function of the same name somewhere else says nothing about it.
+    /// Those of `table` that `name` after the path `before` may be. With `strict`, only one where the path says: for
+    /// a constant, and for a builder's name, another of the same name somewhere else says nothing about it.
     fn free<'t>(table: &'t HashMap<String, Vec<Known>>, here: &Here<'_>, name: &str, before: &[String], strict: bool) -> Vec<&'t Known> {
         let all = table.get(name).map_or_default(Vec::as_slice);
         let pick = |keep: &dyn Fn(&Known) -> bool| -> Vec<&'t Known> {

@@ -525,6 +525,65 @@ fn a_constant_is_found_by_its_path() {
     }
 }
 
+/// Each path says where its constant is, and none is there: the only one of that name in sight is another.
+#[test]
+fn a_constant_out_of_sight_gives_no_text_of_another() {
+    let t = tree(&[
+        (
+            "src/list.rs",
+            "const TITLE: &str = \"List\";\nconst NAME: &str = \"Free\";\nconst NOW: &str = \"Then\";\nconst ALL: &str = \"All\";",
+        ),
+        ("src/bar.rs", "pub struct Bar;\nimpl Named for Bar {}\npub static mut NOW: &str = \"Now\";"),
+        (
+            "src/detail.rs",
+            "use crate::labels::TITLE;
+            use crate::bar::Bar;
+            use crate::prelude::*;
+            const THROUGH: &str = crate::labels::TITLE;
+            fn view() -> El {
+                col()
+                    .child(row().key(\"imported\").label(TITLE))
+                    .child(row().key(\"written\").label(crate::labels::TITLE))
+                    .child(row().key(\"through\").label(THROUGH))
+                    .child(row().key(\"default\").label(Bar::NAME))
+                    .child(row().key(\"changes\").label(crate::bar::NOW))
+                    .child(row().key(\"glob\").label(ALL))
+                    .child(row().key(\"there\").label(crate::list::TITLE))
+            }",
+        ),
+    ]);
+    for key in ["imported", "written", "through", "default", "changes", "glob"] {
+        assert!(named(&t, key).is_empty(), "{key}");
+    }
+    assert_eq!(named(&t, "there"), ["List"]);
+}
+
+#[test]
+fn a_function_in_a_function_sees_the_constants_around_it() {
+    let t = one("const S: &str = \"A\";
+        fn f(open: bool) -> El {
+            const S: &str = \"B\";
+            let held = S;
+            fn g() -> El { col().child(row().key(\"inner\").label(S)).child(row().key(\"variable\").label(held)) }
+            fn h(S: &str) -> El { row().key(\"parameter\").label(S) }
+            mod m { fn i() -> El { row().key(\"module\").label(S) } }
+            row().key(\"outer\").label(S)
+        }
+        fn after() -> El { row().key(\"after\").label(S) }");
+    for (key, text) in [("inner", "B"), ("outer", "B"), ("after", "A")] {
+        assert_eq!(named(&t, key), [text], "{key}");
+    }
+    for key in ["variable", "parameter", "module"] {
+        assert!(named(&t, key).is_empty(), "{key}");
+    }
+}
+
+#[test]
+fn a_variable_keeps_only_so_many_texts() {
+    let ifs = (0..300).fold(String::new(), |ifs, i| ifs + &format!("if open {{ t = \"{i}\"; }}\n"));
+    assert_eq!(label_after(&format!("let mut t = \"Less\";\n{ifs}")).len(), super::MOST_ORIGINS);
+}
+
 /// The work grows with the square of the branches at most: with its cube, this took minutes in a debug build.
 #[test]
 fn many_branches_on_one_variable_are_no_problem() {

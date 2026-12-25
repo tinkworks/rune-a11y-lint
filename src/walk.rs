@@ -303,6 +303,8 @@ struct Value {
     texts: Vec<usize>,
     /// Whether it is held by a variable that is changed in place (`s.push_str(..)`): then its text isn't known.
     in_place: bool,
+    /// Whether it is held by a constant of a block, which a function in that block sees too.
+    constant: bool,
     origins: Origins,
 }
 
@@ -331,7 +333,7 @@ impl Value {
         self.closure = self.closure.filter(|c| other.closure == Some(*c));
         self.origins = both(self.origins, other.origins);
         self.element |= other.element;
-        self.texts = merged(self.texts, other.texts);
+        self.texts = all_texts(self.texts, other.texts);
         self.in_place |= other.in_place;
         self.list = self.list.filter(|l| other.list == Some(*l));
         self
@@ -350,6 +352,13 @@ fn both(a: Origins, b: Origins) -> Origins {
         complete = false;
     }
     Origins { chains, complete }
+}
+
+/// The texts of `a` and of `b`, each sorted: as many as there may be origins.
+fn all_texts(a: Vec<usize>, b: Vec<usize>) -> Vec<usize> {
+    let mut texts = merged(a, b);
+    texts.truncate(MOST_ORIGINS);
+    texts
 }
 
 /// What is in `a` or in `b`, each sorted.
@@ -918,7 +927,7 @@ impl Walker<'_> {
                 Held::Name(path) => self.texts_named(path),
                 Held::Other => Vec::new(),
             };
-            self.variables.push((name.to_string(), Value::text(texts)));
+            self.variables.push((name.to_string(), Value { constant: true, ..Value::text(texts) }));
         }
         for (i, s) in all.iter().enumerate() {
             self.kept = kept && i + 1 == all.len() && !matches!(s, Stmt::Item(_) | Stmt::Local(_));
@@ -1097,7 +1106,7 @@ impl Walker<'_> {
             if let Some(f) = v.closure.and_then(|f| self.tree.functions.get_mut(f)) {
                 f.passed = true;
             }
-            return v;
+            return Value { constant: false, ..v };
         }
         if let Called::Function(_, Some(f)) = self.called(path)
             && let Some(f) = self.tree.functions.get_mut(f)
@@ -1337,7 +1346,7 @@ impl Walker<'_> {
             };
             self.put(&v, kept);
             if format {
-                texts = merged(texts, v.texts);
+                texts = all_texts(texts, v.texts);
             }
         }
         self.variables.truncate(names);
@@ -1412,7 +1421,7 @@ impl Walker<'_> {
             self.given_to.clone_from(&given_to);
             let v = self.keep(a, kept);
             self.put(&v, kept);
-            texts = merged(texts, v.texts);
+            texts = all_texts(texts, v.texts);
         }
         self.given_to = before;
         texts
@@ -1533,7 +1542,7 @@ impl Walker<'_> {
                 let first = self.tree.chains.len();
                 let args = self.plain_args(&m.args, Some(name.clone()), gives || fills);
                 texts = match name.as_str() {
-                    "unwrap_or" => merged(texts, args),
+                    "unwrap_or" => all_texts(texts, args),
                     same if SAME.contains(&same) => texts,
                     _ => Vec::new(),
                 };
@@ -1683,7 +1692,9 @@ impl Walker<'_> {
     fn body(&mut self, sig: &syn::Signature, body: &Block) {
         let id = self.ids.get(&(self.at.file, sig.ident.span().byte_range().start)).copied();
         let outer = self.enter(id, self.names.returns(&sig.output) == Returns::Element);
-        let variables = std::mem::take(&mut self.variables);
+        // Of what is around it, a function sees the constants only.
+        let constants = self.variables.iter().filter(|(_, v)| v.constant).cloned().collect();
+        let variables = std::mem::replace(&mut self.variables, constants);
         for input in &sig.inputs {
             if let syn::FnArg::Typed(t) = input {
                 let v = if self.names.is_element(&t.ty) { Value::unseen() } else { Value::default() };
@@ -1771,7 +1782,10 @@ impl<'ast> Visit<'ast> for Walker<'_> {
 
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
         let before = self.at.enter_module(m);
+        // A module in a function's body sees nothing of it.
+        let variables = std::mem::take(&mut self.variables);
         visit::visit_item_mod(self, m);
+        self.variables = variables;
         self.at = before;
     }
 
