@@ -152,6 +152,7 @@ pub struct Parent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Call {
+    /// As written, or the library's name that it stands for: [`crate::Names::renamed`].
     pub name: String,
     /// From the method's name to the closing parenthesis.
     pub place: Place,
@@ -281,6 +282,8 @@ pub enum Given {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct Tree {
+    /// Whether the app has more files than these: [`crate::read_some`].
+    pub partial: bool,
     pub files: Vec<File>,
     pub functions: Vec<Function>,
     /// By file, then as they are written.

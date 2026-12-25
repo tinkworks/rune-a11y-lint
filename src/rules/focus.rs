@@ -92,8 +92,8 @@ impl Rules<'_> {
         self.finding(id, RULE, "4.1.2", message)
     }
 
-    /// Whether any file has one of `words`.
+    /// Whether any file has one of `words`, or may: not every file was read.
     pub(super) fn mentions(&self, words: &[&str]) -> bool {
-        self.tree.files.iter().any(|f| words.iter().any(|w| f.text.contains(w)))
+        self.tree.partial || self.tree.files.iter().any(|f| words.iter().any(|w| f.text.contains(w)))
     }
 }

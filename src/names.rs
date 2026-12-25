@@ -1,6 +1,6 @@
 //! Which calls make an element: Rune's builders by name, and the tree's own functions by their return type.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
@@ -25,6 +25,9 @@ pub struct Names {
     /// How the names of more such methods begin: `on_` lists `.on_drag(..)` and `.on_visibility(..)` as if each were in
     /// [`Names::shared`]. Empty by default.
     pub shared_prefixes: BTreeSet<String>,
+    /// The app's own names for the library's methods, each with the one it stands for: `named` for `label`. A call to
+    /// `.named(..)` is then read as `.label(..)`, also where the tree has a method `named` itself.
+    pub renamed: BTreeMap<String, String>,
 }
 
 const BUILDERS: &[&str] = &[
@@ -89,6 +92,7 @@ impl Default for Names {
             methods: set(METHODS),
             shared: set(SHARED),
             shared_prefixes: BTreeSet::new(),
+            renamed: BTreeMap::new(),
         }
     }
 }
@@ -97,6 +101,12 @@ impl Names {
     /// Whether `method` is one that other types have too.
     pub(crate) fn is_shared(&self, method: &str) -> bool {
         self.shared.contains(method) || self.shared_prefixes.iter().any(|p| method.starts_with(p.as_str()))
+    }
+
+    /// The library's name for the method written as `written`.
+    pub(crate) fn method(&self, written: &syn::Ident) -> String {
+        let written = written.to_string();
+        self.renamed.get(&written).cloned().unwrap_or(written)
     }
 
     /// What `ty` says about elements.

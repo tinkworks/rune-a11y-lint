@@ -19,14 +19,25 @@ use crate::tree::{
     Arg, ArgKind, Call, Chain, File, Function, Given, Hook, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree, Unread, Within,
 };
 
-pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], names: &Names) -> Tree {
-    let modules: Vec<Module> = files.iter().map(|f| Module::of(f.path.strip_prefix(root).unwrap_or(&f.path))).collect();
+fn module(root: &Path, file: &File) -> Module {
+    Module::of(file.path.strip_prefix(root).unwrap_or(&file.path))
+}
+
+/// The modules in files of their own that `files` declare for tests only.
+pub(crate) fn test_modules(root: &Path, files: &[File], parsed: &[syn::File]) -> HashSet<Module> {
     let mut tests = HashSet::new();
-    for (file, module) in parsed.iter().zip(&modules) {
-        let mut found = TestModules { at: module.path.clone(), found: Vec::new() };
-        found.visit_file(file);
-        tests.extend(found.found.into_iter().map(|path| Module { root: module.root.clone(), path }));
+    for (file, parsed) in files.iter().zip(parsed) {
+        let Module { root, path } = module(root, file);
+        let mut found = TestModules { at: path, found: Vec::new() };
+        found.visit_file(parsed);
+        tests.extend(found.found.into_iter().map(|path| Module { root: root.clone(), path }));
     }
+    tests
+}
+
+/// `tests` are the [`test_modules`] of these files, and of others that may declare them.
+pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], tests: &HashSet<Module>, names: &Names) -> Tree {
+    let modules: Vec<Module> = files.iter().map(|f| module(root, f)).collect();
     let mut collector = Collector {
         names,
         tree: Tree { files, ..Tree::default() },
@@ -49,7 +60,9 @@ pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], names: &
         collector.at = at;
         collector.visit_file(file);
     }
-    let Collector { tree, table, ids, texts, .. } = collector;
+    let Collector { tree, mut table, ids, texts, .. } = collector;
+    // What these do is known by the name they stand for, so their bodies say nothing more.
+    table.methods.retain(|name, _| !names.renamed.contains_key(name));
     let mut walker = Walker {
         names,
         table,
@@ -535,6 +548,7 @@ fn pat_name(pat: &Pat) -> Option<String> {
 
 /// How the code after `let name = ..` uses `name`.
 struct Listed<'a> {
+    names: &'a Names,
     name: &'a str,
     /// It is given to `.children(name)`.
     children: bool,
@@ -547,8 +561,8 @@ const FILL: &[&str] = &["extend", "push"];
 
 impl Listed<'_> {
     /// Whether `all` only fill the list `name` and give it to `.children()`.
-    fn only(name: &str, all: &[Stmt]) -> bool {
-        let mut listed = Listed { name, children: false, other: false };
+    fn only(names: &Names, name: &str, all: &[Stmt]) -> bool {
+        let mut listed = Listed { names, name, children: false, other: false };
         for s in all {
             listed.visit_stmt(s);
         }
@@ -568,7 +582,7 @@ impl<'ast> Visit<'ast> for Listed<'_> {
             self.visit_expr(&m.receiver);
         }
         for a in &m.args {
-            if name == "children" && self.is(a) {
+            if self.names.method(&m.method) == "children" && self.is(a) {
                 self.children = true;
             } else {
                 self.visit_expr(a);
@@ -967,7 +981,7 @@ impl Walker<'_> {
                 Stmt::Local(l) => {
                     let mut v = Value::default();
                     let after = all.get(i + 1..).unwrap_or_default();
-                    let listed = pat_name(&l.pat).is_some_and(|n| Listed::only(&n, after));
+                    let listed = pat_name(&l.pat).is_some_and(|n| Listed::only(self.names, &n, after));
                     if let Some(init) = &l.init {
                         self.kept = listed;
                         let first = self.tree.chains.len();
@@ -1497,7 +1511,7 @@ impl Walker<'_> {
             root = &m.receiver;
         }
         calls.reverse();
-        let names: Vec<String> = calls.iter().map(|m| m.method.to_string()).collect();
+        let names: Vec<String> = calls.iter().map(|m| self.names.method(&m.method)).collect();
         // Where what comes out of a call is the last word: only `PASS` after it.
         let end = names.iter().rposition(|n| !PASS.contains(&n.as_str())).map_or(0, |i| i + 1);
         let strong = names.iter().any(|n| self.names.methods.contains(n) || self.table.method(n) != Called::Other);
@@ -1524,7 +1538,7 @@ impl Walker<'_> {
         if v.element {
             let made = if let Expr::Call(_) = root { v.origins.chains.first().copied() } else { None };
             let id = made.unwrap_or_else(|| self.begin(root.span(), Start::Element { name: name_of(root), from: v.origins.clone() }));
-            let sets = names.iter().any(|n| n.starts_with("set_"));
+            let sets = calls.iter().any(|m| m.method.to_string().starts_with("set_"));
             for m in calls {
                 self.step(id, m);
             }
@@ -1588,7 +1602,7 @@ impl Walker<'_> {
 
     /// Adds the call `m` to `chain`.
     fn step(&mut self, chain: usize, m: &syn::ExprMethodCall) {
-        let name = m.method.to_string();
+        let name = self.names.method(&m.method);
         let (open, close) = (m.paren_token.span.open(), m.paren_token.span.close());
         let call = self.tree.chains.get(chain).map_or(0, |c| c.calls.len());
         let place = self.place(m.method.span(), close);
