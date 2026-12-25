@@ -290,6 +290,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 
 /// What an expression gives.
 #[derive(Clone, Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
 struct Value {
     /// Whether it is an element.
     element: bool,
