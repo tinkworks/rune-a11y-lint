@@ -20,7 +20,7 @@ mod types;
 mod walk;
 
 pub use names::Names;
-pub use source::{Failure, read, read_files};
+pub use source::{Failure, read, read_files, read_some};
 pub use tree::{
     Arg, ArgKind, Call, Chain, File, Found, Function, Given, Has, Hook, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree,
     Unread, Within,

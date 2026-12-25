@@ -314,6 +314,62 @@ fn every_call_on_something_unseen_is_listed() {
     assert_eq!((name.as_str(), args[1].kind.clone()), ("IconButton::new", ArgKind::Text("New".into())));
 }
 
+/// The calls of `tests/fixtures/handlers` with an argument: the method, its last argument, and the function that names.
+#[test]
+fn a_prefix_lists_calls_and_an_argument_has_the_function_it_names() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handlers");
+    let mut names = Names::default();
+    let listed = |names: &Names| crate::read(&root, names).expect("the fixture parses");
+    assert!(listed(&names).chains.is_empty(), "no name of these is Rune's by default");
+
+    names.shared_prefixes.insert("on_".into());
+    let t = listed(&names);
+    assert!(t.chains.iter().all(unknown));
+    let seen: Vec<_> = t
+        .chains
+        .iter()
+        .flat_map(|c| &c.calls)
+        .map(|c| {
+            let arg = c.args.last().expect("one without an argument isn't listed");
+            let function = arg.function.map(|f| (t.functions[f].owner.as_deref(), t.functions[f].name.as_str()));
+            (c.name.as_str(), t.text(&arg.place), function)
+        })
+        .collect();
+    let expected = [
+        ("on_visibility", "save", Some((None, "save"))),
+        ("on_visibility", "Self::close", Some((Some("Panel"), "close"))),
+        ("on_visibility", "State::drag", Some((Some("State"), "drag"))),
+        ("on_visibility", "&state::State::reset", Some((Some("State"), "reset"))),
+        ("on_anim_complete", "done", Some((None, "done"))),
+        ("on_anim_complete", "|s, cx| s.finish(cx)", None),
+        ("on_visibility", "other_crate::save", None),
+        ("on_visibility", "hidden", None),
+        ("on_visibility", "State::save", None),
+    ];
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn an_argument_names_no_function_that_cannot_be_told() {
+    let function = |files: &[(&str, &str)]| {
+        let t = tree(files);
+        let arg = &keyed(&t, "k").1.calls[1].args[0];
+        arg.function.map(|f| t.show(&t.functions[f].place))
+    };
+    let view = |handler: &str| format!("use crate::ui::save;\nfn view() -> El {{ row().key(\"k\").on_press({handler}) }}");
+    // A re-export: only one function of the crate has the name.
+    let re_export = ("src/ui.rs", "pub use inner::save;");
+    let one = ("src/ui/inner.rs", "pub fn save() {}");
+    assert_eq!(function(&[("src/a.rs", &view("save")), re_export, one]), Some("src/ui/inner.rs:1:5".into()));
+    assert_eq!(function(&[("src/a.rs", &view("save")), re_export, one, ("src/b.rs", "fn save() {}")]), None, "two share it");
+    // An inherent method and a trait's, both of one type.
+    let both = ("src/s.rs", "impl S { fn go(&self) {} }\nimpl Go for S { fn go(&self) {} }");
+    assert_eq!(function(&[("src/a.rs", &view("S::go")), both]), None);
+    assert_eq!(function(&[("src/a.rs", &view("<S as Go>::go")), ("src/s.rs", "trait Go { fn go(&self); }")]), None);
+    // A method needs its type before it.
+    assert_eq!(function(&[("src/a.rs", &format!("{}\nimpl S {{ fn go(&self) {{}} }}", view("go")))]), None);
+}
+
 #[test]
 fn a_widget_of_the_tree_is_an_element_once_built() {
     let t = one("impl Switch { fn build(self) -> El { el() } }

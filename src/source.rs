@@ -1,11 +1,12 @@
 //! From a directory to parsed files: which files are read, and why one can't be.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
 
-use crate::names::Names;
+use crate::names::{Module, Names};
 use crate::tree::{File, Tree};
 use crate::walk;
 
@@ -49,6 +50,43 @@ pub fn read(root: &Path, names: &Names) -> Result<Tree, Failure> {
         Err(e) => causes.push(format!("{}: {e}", root.display())),
     }
     paths.sort();
+    load(root, paths, Vec::new(), causes, names)
+}
+
+/// [`read`] on only these files under `root`, for a caller that knows which ones matter. Those in a directory that
+/// [`read`] leaves out are left out here too. What the others hold is out of sight: [`Tree::partial`]. Only the files
+/// of the modules around these are read as well, for whether they declare one for tests: `#[cfg(test)] mod fixtures;`.
+pub fn read_some(root: &Path, paths: Vec<PathBuf>, names: &Names) -> Result<Tree, Failure> {
+    let mut paths = paths;
+    paths.retain(|p| !in_skipped(p.strip_prefix(root).unwrap_or(p)));
+    paths.sort();
+    if paths.is_empty() {
+        return Ok(Tree { partial: true, ..Tree::default() });
+    }
+    let around: BTreeSet<PathBuf> = paths.iter().flat_map(|p| declaring(root, p)).filter(|p| paths.binary_search(p).is_err()).collect();
+    let mut causes = Vec::new();
+    let around = texts(around.into_iter().filter(|p| p.is_file()), &mut causes);
+    load(root, paths, around, causes, names).map(|tree| Tree { partial: true, ..tree })
+}
+
+/// The files that may declare the module of `path`, or one around it, whether or not they exist: for `src/ui/list.rs`
+/// these are `src/ui.rs`, `src/ui/mod.rs`, and `lib.rs`, `main.rs` and `mod.rs` in `src`.
+fn declaring(root: &Path, path: &Path) -> Vec<PathBuf> {
+    let Ok(inside) = path.strip_prefix(root) else { return Vec::new() };
+    let module = Module::of(inside);
+    let mut dir = root.join(&module.root);
+    let mut files: Vec<PathBuf> = ["lib.rs", "main.rs", "mod.rs"].iter().map(|f| dir.join(f)).collect();
+    let above = module.path.split_last().map_or_default(|(_, above)| above);
+    for name in above {
+        files.push(dir.join(format!("{name}.rs")));
+        dir.push(name);
+        files.push(dir.join("mod.rs"));
+    }
+    files
+}
+
+/// Each of `paths` with its text. Why one can't be read goes to `causes`.
+fn texts(paths: impl IntoIterator<Item = PathBuf>, causes: &mut Vec<String>) -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
     for path in paths {
         match std::fs::read(&path).map(String::from_utf8) {
@@ -57,13 +95,35 @@ pub fn read(root: &Path, names: &Names) -> Result<Tree, Failure> {
             Err(e) => causes.push(format!("{}: {e}", path.display())),
         }
     }
+    files
+}
+
+/// `around` are files that are only asked which modules they declare for tests.
+fn load(root: &Path, paths: Vec<PathBuf>, around: Vec<(PathBuf, String)>, mut causes: Vec<String>, names: &Names) -> Result<Tree, Failure> {
+    let files = texts(paths, &mut causes);
     if !causes.is_empty() {
         return Err(Failure { causes });
     }
     if files.is_empty() {
         return Err(Failure::one(format!("{}: no .rs file", root.display())));
     }
-    on_a_thread(root, files, names)
+    on_a_thread(root, files, around, names)
+}
+
+/// Whether the directory `name` is left out. Under `src`, these names are modules.
+fn skipped(name: &str, in_src: bool) -> bool {
+    name.starts_with('.') || (!in_src && matches!(name, "target" | "vendor" | "node_modules"))
+}
+
+/// Whether the file at `path`, from the tree's root, is in a directory that is left out.
+fn in_skipped(path: &Path) -> bool {
+    let mut in_src = false;
+    path.parent().into_iter().flat_map(Path::iter).any(|dir| {
+        let name = dir.to_string_lossy();
+        let skip = skipped(&name, in_src);
+        in_src |= name == "src";
+        skip
+    })
 }
 
 fn list(dir: &Path, in_src: bool, paths: &mut Vec<PathBuf>, causes: &mut Vec<String>) {
@@ -81,9 +141,7 @@ fn list(dir: &Path, in_src: bool, paths: &mut Vec<PathBuf>, causes: &mut Vec<Str
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if kind.is_dir() {
-            // Under `src`, these names are modules.
-            let skipped = name.starts_with('.') || (!in_src && matches!(name.as_str(), "target" | "vendor" | "node_modules"));
-            if !skipped {
+            if !skipped(&name, in_src) {
                 list(&path, in_src || name == "src", paths, causes);
             }
         } else if path.extension().is_some_and(|e| e == "rs") && !(kind.is_symlink() && path.is_dir()) {
@@ -94,14 +152,15 @@ fn list(dir: &Path, in_src: bool, paths: &mut Vec<PathBuf>, causes: &mut Vec<Str
 
 /// [`read`] on files held in memory, each with its path from the tree's root (`src/ui.rs`).
 pub fn read_files(files: Vec<(PathBuf, String)>, names: &Names) -> Result<Tree, Failure> {
-    on_a_thread(Path::new(""), files, names)
+    on_a_thread(Path::new(""), files, Vec::new(), names)
 }
 
-fn on_a_thread(root: &Path, files: Vec<(PathBuf, String)>, names: &Names) -> Result<Tree, Failure> {
+fn on_a_thread(root: &Path, files: Vec<(PathBuf, String)>, around: Vec<(PathBuf, String)>, names: &Names) -> Result<Tree, Failure> {
     // The parser and the walk call themselves for nested code, so they get a stack of their own. A panic in the
     // parser ends that thread, not the caller.
     std::thread::scope(|s| {
-        let work = std::thread::Builder::new().name("reader".into()).stack_size(STACK).spawn_scoped(s, || parse_all(root, files, names));
+        let work =
+            std::thread::Builder::new().name("reader".into()).stack_size(STACK).spawn_scoped(s, || parse_all(root, files, around, names));
         match work.map(std::thread::ScopedJoinHandle::join) {
             Ok(Ok(tree)) => tree,
             Ok(Err(_)) => Err(Failure::one("the parser panicked: nothing was read".into())),
@@ -110,8 +169,20 @@ fn on_a_thread(root: &Path, files: Vec<(PathBuf, String)>, names: &Names) -> Res
     })
 }
 
-fn parse_all(root: &Path, files: Vec<(PathBuf, String)>, names: &Names) -> Result<Tree, Failure> {
+fn parse_all(root: &Path, files: Vec<(PathBuf, String)>, around: Vec<(PathBuf, String)>, names: &Names) -> Result<Tree, Failure> {
     let mut causes = Vec::new();
+    let (kept, parsed) = parse_each(files, &mut causes);
+    let (around, declaring) = parse_each(around, &mut causes);
+    if !causes.is_empty() {
+        return Err(Failure { causes });
+    }
+    let mut tests = walk::test_modules(root, &kept, &parsed);
+    tests.extend(walk::test_modules(root, &around, &declaring));
+    Ok(walk::walk(root, kept, &parsed, &tests, names))
+}
+
+/// The files, and those that could be parsed. Why one couldn't goes to `causes`.
+fn parse_each(files: Vec<(PathBuf, String)>, causes: &mut Vec<String>) -> (Vec<File>, Vec<syn::File>) {
     let mut parsed = Vec::new();
     let mut kept = Vec::new();
     for (path, mut text) in files {
@@ -124,10 +195,7 @@ fn parse_all(root: &Path, files: Vec<(PathBuf, String)>, names: &Names) -> Resul
         }
         kept.push(File { path, text });
     }
-    if !causes.is_empty() {
-        return Err(Failure { causes });
-    }
-    Ok(walk::walk(root, kept, &parsed, names))
+    (kept, parsed)
 }
 
 fn parse(text: &str) -> Result<syn::File, (String, String)> {

@@ -153,6 +153,7 @@ pub struct Parent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Call {
+    /// As written, or the library's name that it stands for: [`crate::Names::renamed`].
     pub name: String,
     /// From the method's name to the closing parenthesis.
     pub place: Place,
@@ -173,6 +174,10 @@ pub struct Arg {
     /// constants it may be) and where its value holds none in sight. Like `strings`, these needn't be all: after
     /// `let t = if open { "Less" } else { more() }` only `"Less"` is seen.
     pub named: Vec<Text>,
+    /// The function that it names, when [`Arg::kind`] is [`ArgKind::Name`]: an index into [`Tree::functions`]. A function
+    /// or method of the tree (`save`, `Self::save`, `State::save`), or a closure held by a variable. `None` where the name
+    /// can't be told: several functions share it, or a parameter hides it.
+    pub function: Option<usize>,
     /// The chains whose elements it gives: written in it, or held by a variable it names.
     pub elements: Vec<usize>,
 }
@@ -278,6 +283,8 @@ pub enum Given {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct Tree {
+    /// Whether the app has more files than these: [`crate::read_some`].
+    pub partial: bool,
     pub files: Vec<File>,
     pub functions: Vec<Function>,
     /// By file, then as they are written.
