@@ -12,6 +12,7 @@
 //! No type of the parser is in this interface: a place holds the byte range of its source, so a caller that needs
 //! more (a handler's body, say) parses [`Tree::text`] itself.
 
+mod helper;
 mod names;
 pub mod rules;
 mod source;

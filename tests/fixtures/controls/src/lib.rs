@@ -78,6 +78,7 @@ fn view(s: &State, p: &Pal) -> El {
         .child(memo("m", |_| el().key("memo").role("button").label("Save")))
         .children(s.names.iter().map(by_name))
         .child(named(el().key("function").role("button"), "Save"))
+        .child(boxed(el().key("boxed").role("button").label("Save")))
         .child(el().key("method").role("button").named("Save"))
         .child(sometimes(s))
         .child(el().key("given").role("button").child(s.icon()).label("Save"))
@@ -98,6 +99,10 @@ fn by_name(x: &Name) -> El {
 
 fn named(e: El, name: &str) -> El {
     e.label(name)
+}
+
+fn boxed(e: El) -> El {
+    row().child(e)
 }
 
 fn sometimes(s: &State) -> El {

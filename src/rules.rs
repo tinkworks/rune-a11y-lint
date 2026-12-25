@@ -153,6 +153,7 @@ impl<'t> Rules<'t> {
             if let Start::Element { from, .. } = &chain.start {
                 from.chains.iter().for_each(|&c| add(&mut rules.next, c, id));
             }
+            chain.given.iter().flat_map(|g| &g.chains).for_each(|&c| add(&mut rules.next, c, id));
             if let Start::Function { function: Some(f), .. } = &chain.start {
                 let returned = tree.functions.get(*f).into_iter().flat_map(|f| &f.origins.chains);
                 returned.for_each(|&c| add(&mut rules.callers, c, id));
@@ -184,6 +185,7 @@ impl<'t> Rules<'t> {
             places.extend(chain.calls.iter().map(|c| &c.place));
             places.extend(args.filter(|a| a.elements.is_empty()).map(|a| &a.place));
             todo.extend(tree.origins(id).chains);
+            todo.extend(tree.added(id));
         }
         let mut lines: Vec<(usize, usize)> = places.into_iter().map(|p| (p.file, p.line)).collect();
         if finding.message == needs_a_reason(finding.rule) {
@@ -200,7 +202,7 @@ impl<'t> Rules<'t> {
         let chain = tree.chains.get(id)?;
         // A function with several ways out: each is judged on its own, and one that is a control without a name counts.
         let ways = match &chain.start {
-            Start::Function { function: Some(f), .. } => {
+            Start::Function { function: Some(f), .. } if chain.given.is_none() => {
                 tree.functions.get(*f).map(|f| &f.origins).filter(|o| o.complete && o.chains.len() > 1)
             }
             _ => None,
@@ -232,13 +234,13 @@ impl<'t> Rules<'t> {
             }
             let chain = self.tree.chains.get(id)?;
             let from = self.tree.origins(id);
-            if !from.complete || chain.handed_on || chain.calls.iter().any(|c| self.own.contains(c.name.as_str())) {
+            if !from.complete || chain.handed_on || self.tree.calls(id).any(|c| self.own.contains(c.name.as_str())) {
                 return None;
             }
             if let Start::Builder { name, .. } = &chain.start {
                 whole.builders.push(name);
             }
-            whole.calls.extend(&chain.calls);
+            whole.calls.extend(self.tree.calls(id));
             todo.extend(from.chains);
         }
         Some(whole)
@@ -248,8 +250,7 @@ impl<'t> Rules<'t> {
     /// `if on { b = b.focusable(true) }`. The chain that does so is judged by itself.
     fn settled(&self, id: usize, method: &str) -> Found<'t> {
         let mut found = self.tree.find(id, method);
-        let later = self.gone_on_with(id).into_iter().skip(1).filter_map(|c| self.tree.chains.get(c));
-        if later.flat_map(|c| &c.calls).any(|c| c.name == method) {
+        if self.gone_on_with(id).into_iter().skip(1).flat_map(|c| self.tree.calls(c)).any(|c| c.name == method) {
             found.has = Has::Unknown;
         }
         found
@@ -335,7 +336,7 @@ impl<'t> Rules<'t> {
             }
             let Some(chain) = self.tree.chains.get(id) else { return false };
             // What is hidden inside a control doesn't name it.
-            if !whole.contains(&id) && chain.calls.iter().any(|c| c.name == "a11y_hidden") {
+            if !whole.contains(&id) && self.tree.calls(id).any(|c| c.name == "a11y_hidden") {
                 continue;
             }
             let from = self.tree.origins(id);
@@ -346,7 +347,7 @@ impl<'t> Rules<'t> {
                 Start::Function { .. } | Start::Element { .. } => true,
                 Start::Unknown { .. } => false,
             };
-            if !quiet_start || !from.complete || chain.handed_on || !chain.calls.iter().all(|c| self.quiet_call(c, &mut todo)) {
+            if !quiet_start || !from.complete || chain.handed_on || !self.tree.calls(id).all(|c| self.quiet_call(c, &mut todo)) {
                 return false;
             }
             match way {
@@ -378,7 +379,7 @@ impl<'t> Rules<'t> {
             if !seen.insert(id) {
                 continue;
             }
-            if self.tree.chains.get(id).is_some_and(|c| c.calls.iter().any(|c| c.name.contains("hidden"))) {
+            if self.tree.calls(id).any(|c| c.name.contains("hidden")) {
                 return true;
             }
             todo.extend([&self.next, &self.around].into_iter().filter_map(|m| m.get(id)).flatten());

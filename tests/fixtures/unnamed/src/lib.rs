@@ -50,3 +50,20 @@ fn early(on: bool) -> El {
 fn used() -> El {
     col().child(way(1)).child(early(true))
 }
+
+// A helper that only adds calls to what it is given doesn't hide it.
+fn ring(e: El) -> El {
+    e.focus_ring(2.0, 0.0, rune::Color::BLACK)
+}
+
+fn toggle_direct() -> El {
+    row().role("button").focusable(true).on_press(go).child(icon(CHECK, 16.0).a11y_hidden())
+}
+
+fn toggle_wrapped() -> El {
+    ring(row().role("button").focusable(true).on_press(go).child(icon(CHECK, 16.0).a11y_hidden()))
+}
+
+fn toggles() -> El {
+    row().child(toggle_direct()).child(toggle_wrapped()).child(ring(ring(row()).role("tab")))
+}

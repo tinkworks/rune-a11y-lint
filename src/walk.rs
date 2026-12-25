@@ -14,6 +14,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Lit, Member, Pat, Stmt, Token};
 
+use crate::helper::gives_back;
 use crate::names::{self, Called, Here, Imports, Known, Module, Names, Table, TestModules, test_only, written};
 use crate::tree::{
     Arg, ArgKind, Based, Call, Chain, File, Function, Given, Hook, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree, Unread,
@@ -209,7 +210,8 @@ impl Collector<'_> {
         self.table.constants.entry(name.to_string()).or_default().push(known);
     }
 
-    fn add(&mut self, sig: &syn::Signature, attrs: &[syn::Attribute], end: Span) {
+    /// `gives_back` is [`Function::gives_back`].
+    fn add(&mut self, sig: &syn::Signature, attrs: &[syn::Attribute], end: Span, gives_back: Option<usize>) {
         let id = self.tree.functions.len();
         let around = self.at.around(&self.table);
         let returns = self.names.returns(around, &sig.output);
@@ -232,6 +234,7 @@ impl Collector<'_> {
             callers: 0,
             on_element: self.names.on_element(around, self.at.owner.as_deref(), self.at.element, self.at.open, sig),
             passed: false,
+            gives_back,
         };
         let known = Known {
             id,
@@ -268,7 +271,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        self.add(&f.sig, &f.attrs, f.block.brace_token.span.close());
+        self.add(&f.sig, &f.attrs, f.block.brace_token.span.close(), gives_back(self.names, self.at.around(&self.table), &f.sig, &f.block));
         // A function inside a function has no owner.
         let owner = self.at.owner.take();
         visit::visit_item_fn(self, f);
@@ -276,13 +279,14 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        self.add(&f.sig, &f.attrs, f.block.brace_token.span.close());
+        self.add(&f.sig, &f.attrs, f.block.brace_token.span.close(), gives_back(self.names, self.at.around(&self.table), &f.sig, &f.block));
         visit::visit_impl_item_fn(self, f);
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
         let end = f.default.as_ref().map(|b| b.brace_token.span.close()).or(f.semi_token.as_ref().map(|s| s.span));
-        self.add(&f.sig, &f.attrs, end.unwrap_or_else(|| f.sig.ident.span()));
+        // An `impl` may do something else than the trait's own body.
+        self.add(&f.sig, &f.attrs, end.unwrap_or_else(|| f.sig.ident.span()), None);
         visit::visit_trait_item_fn(self, f);
     }
 
@@ -553,7 +557,7 @@ fn field_name(field: &Member) -> String {
 }
 
 /// The one name that `let pat` brings into sight.
-fn pat_name(pat: &Pat) -> Option<String> {
+pub(crate) fn pat_name(pat: &Pat) -> Option<String> {
     match pat {
         Pat::Ident(i) if i.subpat.is_none() => Some(i.ident.to_string()),
         Pat::Type(t) => pat_name(&t.pat),
@@ -685,7 +689,7 @@ impl<'ast> Visit<'ast> for InPlace<'_> {
 }
 
 /// Every name in `tokens`, at any depth.
-fn idents(tokens: &TokenStream) -> Vec<proc_macro2::Ident> {
+pub(crate) fn idents(tokens: &TokenStream) -> Vec<proc_macro2::Ident> {
     let mut found = Vec::new();
     let mut todo = vec![tokens.clone()];
     while let Some(tokens) = todo.pop() {
@@ -701,7 +705,7 @@ fn idents(tokens: &TokenStream) -> Vec<proc_macro2::Ident> {
 }
 
 /// The variable that `e` is.
-fn name_of(e: &Expr) -> Option<String> {
+pub(crate) fn name_of(e: &Expr) -> Option<String> {
     if let Expr::Path(p) = e { p.path.get_ident().map(ToString::to_string) } else { None }
 }
 
@@ -1312,6 +1316,7 @@ impl Walker<'_> {
             callers: 0,
             on_element: false,
             passed: false,
+            gives_back: None,
         });
         let before = self.variables.clone();
         let names = before.len();
@@ -1504,6 +1509,7 @@ impl Walker<'_> {
             place: self.place(at, at),
             start,
             calls: Vec::new(),
+            given: None,
             function: self.function,
             within: self.within.clone(),
             parent: self.parent,
@@ -1668,7 +1674,14 @@ impl Walker<'_> {
             self.strings.push(Vec::new());
             let first = self.tree.chains.len();
             let v = self.keep(e, kept);
-            self.put(&v, kept);
+            // What is lent (`ring(&mut b)`) goes on by its own name too.
+            if parent.call.is_none() && !matches!(e, Expr::Reference(_)) && self.gives_back(parent.chain) == Some(i) {
+                if let Some(c) = self.tree.chains.get_mut(parent.chain) {
+                    c.given = Some(v.origins.clone());
+                }
+            } else {
+                self.put(&v, kept);
+            }
             let strings = self.strings.pop().unwrap_or_default();
             for &c in v.list.and_then(|l| self.lists.get(l)).into_iter().flatten() {
                 if let Some(c) = self.tree.chains.get_mut(c) {
@@ -1697,6 +1710,12 @@ impl Walker<'_> {
         self.given_to = given_to;
         self.parent = outer;
         out
+    }
+
+    /// The argument that the function which `chain` begins with gives back.
+    fn gives_back(&self, chain: usize) -> Option<usize> {
+        let Start::Function { function: Some(f), .. } = self.tree.chains.get(chain)?.start else { return None };
+        self.tree.functions.get(f)?.gives_back
     }
 
     /// An argument's place, from what stands around it: asking `e` for its end would read all of it again, at

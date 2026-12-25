@@ -51,6 +51,10 @@ pub struct Function {
     pub on_element: bool,
     /// Whether it is also given to something by name (`.map(line)`), so not every caller is known.
     pub passed: bool,
+    /// The parameter that every way out gives back, with nothing done to it but calls: an index into
+    /// [`Function::params`]. 0 for `fn ring(e: El) -> El { e.focus_ring(2.0) }`. A call to it goes on with the element
+    /// that it is given: [`Chain::given`].
+    pub gives_back: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +125,9 @@ pub struct Chain {
     pub start: Start,
     /// In the order they run.
     pub calls: Vec<Call>,
+    /// For a call to a function that gives back the element it is given ([`Function::gives_back`]), where that element
+    /// comes from. The function's own calls on it run before [`Chain::calls`]: [`Tree::calls`] has both.
+    pub given: Option<Origins>,
     /// The function around it, an index into [`Tree::functions`]. `None` in a constant, say.
     pub function: Option<usize>,
     /// What it stands in inside that function, the outermost first.
@@ -377,8 +384,12 @@ impl Tree {
         self.chains.iter().enumerate().filter_map(|(i, c)| (c.used && !c.handed_on).then_some(i))
     }
 
-    /// The chains that `chain` goes on with: through a variable, or in the function it calls.
+    /// The chains that `chain` goes on with: through a variable, in the function it calls, or in the argument that this
+    /// gives back.
     pub fn origins(&self, chain: usize) -> Origins {
+        if let Some(given) = self.chains.get(chain).and_then(|c| c.given.as_ref()) {
+            return given.clone();
+        }
         match self.chains.get(chain).map(|c| &c.start) {
             Some(Start::Builder { .. }) => Origins { chains: Vec::new(), complete: true },
             Some(Start::Element { from, .. }) => from.clone(),
@@ -387,17 +398,45 @@ impl Tree {
         }
     }
 
-    /// `chain` and every chain it goes on with, and whether these are all: not if one was handed on.
+    /// For a chain with [`Chain::given`], the chains of the function that gives the element back: its calls on it.
+    pub(crate) fn added(&self, chain: usize) -> Vec<usize> {
+        let mut out = match self.chains.get(chain) {
+            Some(Chain { start: Start::Function { function: Some(f), .. }, given: Some(_), .. }) => {
+                self.functions.get(*f).map_or_default(|f| f.origins.chains.clone())
+            }
+            _ => return Vec::new(),
+        };
+        let mut seen: HashSet<usize> = out.iter().copied().collect();
+        let mut next = 0;
+        while let Some(&at) = out.get(next) {
+            next += 1;
+            out.extend(self.origins(at).chains.into_iter().filter(|c| seen.insert(*c)));
+        }
+        out
+    }
+
+    /// Every call that `chain` makes on its element: its own, and before them those of a function that gives back what
+    /// it is given, on any way through that.
+    pub fn calls(&self, chain: usize) -> impl Iterator<Item = &Call> {
+        self.added(chain).into_iter().chain([chain]).filter_map(|c| self.chains.get(c)).flat_map(|c| &c.calls)
+    }
+
+    /// `chain` and every chain it goes on with, and whether these are all: not if one was handed on. The chains of a
+    /// function that gives back its argument are among them.
     pub fn history(&self, chain: usize) -> Origins {
         let mut out = Origins { chains: vec![chain], complete: true };
         let mut seen = HashSet::from([chain]);
+        let mut added = Vec::new();
         let mut next = 0;
         while let Some(&at) = out.chains.get(next) {
             next += 1;
+            added.extend(self.added(at));
             let from = self.origins(at);
             out.complete &= from.complete && self.chains.get(at).is_some_and(|c| !c.handed_on);
             out.chains.extend(from.chains.into_iter().filter(|c| seen.insert(*c)));
         }
+        // These begin with a parameter, which is known here.
+        out.chains.extend(added.into_iter().filter(|c| seen.insert(*c)));
         out
     }
 
@@ -420,6 +459,12 @@ impl Tree {
                 found.calls.push(call);
                 continue;
             }
+            let (last, on) = self.last_added(at, method);
+            with |= !last.is_empty();
+            found.calls.extend(last);
+            if !on {
+                continue;
+            }
             let from = match via {
                 Some((from, way)) if from == at => Origins { chains: vec![way], complete: true },
                 _ => self.origins(at),
@@ -435,5 +480,29 @@ impl Tree {
             _ => Has::Unknown,
         };
         found
+    }
+
+    /// The last calls of `method` on the ways through the function that gives back the element of `chain`, and whether
+    /// one of the ways has none.
+    fn last_added(&self, chain: usize, method: &str) -> (Vec<&Call>, bool) {
+        let function = match self.chains.get(chain) {
+            Some(Chain { start: Start::Function { function: Some(f), .. }, given: Some(_), .. }) => self.functions.get(*f),
+            _ => None,
+        };
+        let Some(function) = function else { return (Vec::new(), true) };
+        let (mut calls, mut on) = (Vec::new(), !function.origins.complete);
+        let mut todo = function.origins.chains.clone();
+        let mut seen: HashSet<usize> = todo.iter().copied().collect();
+        while let Some(at) = todo.pop() {
+            if let Some(call) = self.chains.get(at).and_then(|c| c.calls.iter().rfind(|c| c.name == method)) {
+                calls.push(call);
+                continue;
+            }
+            // Only the parameter is out of sight here: that is the element as it was given.
+            let from = self.origins(at);
+            on |= !from.complete;
+            todo.extend(from.chains.into_iter().filter(|c| seen.insert(*c)));
+        }
+        (calls, on)
     }
 }
