@@ -398,6 +398,268 @@ fn a_string_that_only_decides_is_no_text() {
     assert_eq!((strings(0), strings(1)), (vec!["Less", "More", "None"], vec![]));
 }
 
+/// What the first argument of the last call names, in the chain with `.key(key)`.
+fn named(t: &Tree, key: &str) -> Vec<String> {
+    let (_, c) = keyed(t, key);
+    let arg = &c.calls.last().expect("it has the key").args[0];
+    assert!(arg.strings.is_empty(), "what is written somewhere else isn't in the argument");
+    arg.named.iter().map(|s| s.value.clone()).collect()
+}
+
+/// What `.label(t)` names after `body`, in a function with the parameters `open: bool` and `given: &str`.
+fn label_after(body: &str) -> Vec<String> {
+    let text = format!("const SAVE: &str = \"Save\";\nfn view(open: bool, given: &str) -> El {{ {body}\nrow().key(\"k\").label(t) }}");
+    named(&one(&text), "k")
+}
+
+#[test]
+fn an_argument_gives_the_text_of_the_name_it_is() {
+    let t = one(
+        "const SAVE: &str = \"Save\";\n\nfn view() -> El {\n    let held = \"Held\";\n    row().child(text(SAVE)).child(text(held)).label(&SAVE)\n}",
+    );
+    let args = t.chains.iter().filter_map(|c| if let Start::Builder { args, .. } = &c.start { args.first() } else { None });
+    let seen: Vec<_> = args.chain(&t.chains[0].calls[2].args).map(|a| (&a.kind, a.strings.len(), a.named.as_slice())).collect();
+    let [(save, 0, [a]), (held, 0, [b]), (_, 0, [c])] = seen.as_slice() else { panic!("{seen:?}") };
+    assert_eq!((*save, *held), (&ArgKind::Name("SAVE".into()), &ArgKind::Name("held".into())));
+    assert_eq!((a.value.as_str(), t.show(&a.place), t.text(&a.place)), ("Save", "src/ui.rs:1:20".into(), "\"Save\""));
+    assert_eq!((b.value.as_str(), t.show(&b.place), t.text(&b.place)), ("Held", "src/ui.rs:4:16".into(), "\"Held\""));
+    assert_eq!(a, c);
+}
+
+#[test]
+fn a_variable_gives_every_text_it_may_hold() {
+    for (body, expected) in [
+        ("let t = if open { \"Less\" } else { \"More\" };", vec!["Less", "More"]),
+        ("let t = match given { \"a\" => \"A\", _ => { let b = \"B\"; b } };", vec!["A", "B"]),
+        ("let t; if open { t = \"Less\"; } else { t = \"More\"; }", vec!["Less", "More"]),
+        ("let mut t = \"Less\"; if open { t = \"More\"; }", vec!["Less", "More"]),
+        ("let mut t = \"Less\"; t = \"More\";", vec!["More"]),
+        ("let t = if open { \"Less\" } else { return row() };", vec!["Less"]),
+        ("let a = SAVE; let t: &str = a;", vec!["Save"]),
+        ("let t = String::from(\"Less\");", vec!["Less"]),
+        ("let t = \"Less\".to_string();", vec!["Less"]),
+        ("let t = find(given).unwrap_or(\"None\");", vec!["None"]),
+        ("let t = if open { \"Less\" } else { more() };", vec!["Less"]),
+        ("let t = \"Less\"; let s = format!(\"{t}\", t = SAVE);", vec!["Less"]),
+        ("let t = \"Less\"; { let t = \"More\"; }", vec!["Less"]),
+    ] {
+        assert_eq!(label_after(body), expected, "{body}");
+    }
+    let t = one("fn view(n: usize) -> El { let t = format!(\"{n} left\"); row().key(\"k\").label(t) }");
+    let text = &t.chains[0].calls[1].args[0].named[0];
+    assert_eq!((text.value.as_str(), text.in_macro.as_deref()), ("{n} left", Some("format")));
+}
+
+#[test]
+fn a_name_that_cannot_be_told_gives_no_text() {
+    for body in [
+        "let t = given;",
+        "let t = \"Less\"; let t = given;",
+        "let SAVE = given; let t = SAVE;",
+        // What a function makes of it isn't known.
+        "let t = tr(\"less\");",
+        "let t = \"Less\".len();",
+        // Changed in place.
+        "let mut t = String::from(\"Less\"); t.push_str(given);",
+        "let mut t = String::from(\"Less\"); t += given;",
+        "let mut t = String::from(\"Less\"); fill(&mut t);",
+        "let mut t = String::new(); t = \"Less\".into(); write!(t, \"{given}\");",
+        "let mut t = \"Less\"; (t, _) = given.split_at(1);",
+    ] {
+        assert!(label_after(body).is_empty(), "{body}");
+    }
+    let t = one("fn view() -> El { let mut t = \"a\"; for x in all { row().key(\"k\").label(t); t = x; } row() }");
+    assert!(named(&t, "k").is_empty(), "the time before may have left something else in it");
+}
+
+#[test]
+fn a_constant_is_found_by_its_path() {
+    let t = tree(&[
+        (
+            "src/labels.rs",
+            "pub const SAVE: &str = \"Save\";\npub static OPEN: &str = &SAVE;\npub const A: &str = B;\npub const B: &str = A;",
+        ),
+        ("src/other.rs", "pub const SAVE: &str = \"Other\";\npub static mut NOW: &str = \"Now\";"),
+        (
+            "src/ui.rs",
+            "use crate::labels::{self, OPEN, SAVE as KEEP};
+            use crate::labels::A;
+            #[cfg(unix)] const TWICE: &str = \"One\";
+            #[cfg(windows)] const TWICE: &str = \"Two\";
+            const HERE: &str = \"Here\";
+            struct Bar;
+            impl Bar {
+                const NAME: &'static str = \"Bar\";
+                fn view() -> El {
+                    const HERE: &str = \"Inside\";
+                    col()
+                        .child(row().key(\"module\").label(labels::SAVE))
+                        .child(row().key(\"renamed\").label(KEEP))
+                        .child(row().key(\"through\").label(OPEN))
+                        .child(row().key(\"owned\").label(Self::NAME))
+                        .child(row().key(\"typed\").label(Bar::NAME))
+                        .child(row().key(\"inside\").label(HERE))
+                        .child(row().key(\"circle\").label(A))
+                        .child(row().key(\"twice\").label(TWICE))
+                        .child(row().key(\"changes\").label(crate::other::NOW))
+                        .child(row().key(\"trait\").label(<Bar as Named>::NAME))
+                        .child(row().key(\"nowhere\").label(SAVE))
+                }
+            }
+            fn after() -> El { row().key(\"outside\").label(HERE) }",
+        ),
+    ]);
+    for (key, text) in [
+        ("module", "Save"),
+        ("renamed", "Save"),
+        ("through", "Save"),
+        ("owned", "Bar"),
+        ("typed", "Bar"),
+        ("inside", "Inside"),
+        ("outside", "Here"),
+    ] {
+        assert_eq!(named(&t, key), [text], "{key}");
+    }
+    for key in ["circle", "twice", "changes", "trait", "nowhere"] {
+        assert!(named(&t, key).is_empty(), "{key}");
+    }
+}
+
+/// Each path says where its constant is, and none is there: the only one of that name in sight is another.
+#[test]
+fn a_constant_out_of_sight_gives_no_text_of_another() {
+    let t = tree(&[
+        (
+            "src/list.rs",
+            "const TITLE: &str = \"List\";\nconst NAME: &str = \"Free\";\nconst NOW: &str = \"Then\";\nconst ALL: &str = \"All\";",
+        ),
+        ("src/bar.rs", "pub struct Bar;\nimpl Named for Bar {}\npub static mut NOW: &str = \"Now\";"),
+        (
+            "src/detail.rs",
+            "use crate::labels::TITLE;
+            use crate::bar::Bar;
+            use crate::prelude::*;
+            const THROUGH: &str = crate::labels::TITLE;
+            fn view() -> El {
+                col()
+                    .child(row().key(\"imported\").label(TITLE))
+                    .child(row().key(\"written\").label(crate::labels::TITLE))
+                    .child(row().key(\"through\").label(THROUGH))
+                    .child(row().key(\"default\").label(Bar::NAME))
+                    .child(row().key(\"changes\").label(crate::bar::NOW))
+                    .child(row().key(\"glob\").label(ALL))
+                    .child(row().key(\"there\").label(crate::list::TITLE))
+            }",
+        ),
+    ]);
+    for key in ["imported", "written", "through", "default", "changes", "glob"] {
+        assert!(named(&t, key).is_empty(), "{key}");
+    }
+    assert_eq!(named(&t, "there"), ["List"]);
+}
+
+/// The last module of each path is also another's, which has a constant of that name.
+#[test]
+fn a_constant_is_found_by_its_whole_path() {
+    let row = |key: &str, path: &str| format!("fn {key}() -> El {{ row().key(\"{key}\").label({path}) }}\n");
+    let title = |text: &str| format!("pub const TITLE: &str = \"{text}\";\n");
+    let in_row = [
+        row("above", "super::super::TITLE"),
+        row("parent", "super::TITLE"),
+        row("beyond", "super::super::super::super::TITLE"),
+        row("whole", "crate::home::labels::TITLE"),
+        row("exported", "crate::settings::labels::TITLE"),
+        row("root", "crate::TITLE"),
+        row("type_there", "crate::home::labels::Bar::NAME"),
+        row("other_type", "crate::settings::labels::Bar::NAME"),
+    ]
+    .concat();
+    let imports = [
+        "use shared::labels::TITLE;\n",
+        &row("elsewhere", "TITLE"),
+        "use crate::home;\nuse home::labels as l;\n",
+        &row("twice", "l::TITLE"),
+    ]
+    .concat();
+    let own = [&title("Own"), &row("own", "TITLE"), "mod tests { use super::TITLE; ", &row("inner", "TITLE"), "}"].concat();
+    let t = tree(&[
+        ("a/src/lib.rs", "pub use labels::TITLE;"),
+        ("a/src/ui.rs", &title("App")),
+        ("a/src/ui/list.rs", &title("List")),
+        ("a/src/ui/list/row.rs", &in_row),
+        ("a/src/ui/own.rs", &own),
+        ("a/src/imports.rs", &imports),
+        ("a/src/home/labels.rs", &(title("Home") + "pub struct Bar;\nimpl Bar { pub const NAME: &str = \"Bar\"; }")),
+        ("a/src/settings/labels.rs", "pub use crate::texts::TITLE;"),
+        ("b/src/lib.rs", &title("Other crate")),
+    ]);
+    for (key, text) in [
+        ("above", "App"),
+        ("parent", "List"),
+        ("whole", "Home"),
+        ("type_there", "Bar"),
+        ("twice", "Home"),
+        ("own", "Own"),
+        ("inner", "Own"),
+    ] {
+        assert_eq!(named(&t, key), [text], "{key}");
+    }
+    for key in ["beyond", "exported", "root", "other_type", "elsewhere"] {
+        assert!(named(&t, key).is_empty(), "{key}");
+    }
+}
+
+#[test]
+fn a_block_s_constant_may_name_a_later_one() {
+    let body = "const A: &str = B; const B: &str = SAVE; const SAVE: &str = \"Inner\"; let t = A;";
+    assert_eq!(label_after(body), ["Inner"]);
+    assert!(label_after("const A: &str = SAVE; const SAVE: &str = A; let t = A;").is_empty(), "a circle");
+}
+
+#[test]
+fn a_string_changed_in_place_gives_no_text_however_it_came() {
+    let view = |inputs: &str, body: &str| named(&one(&format!("fn view({inputs}) -> El {{ {body} }}")), "k");
+    let ends = "t = \"Less\".into(); t.push_str(more); row().key(\"k\").label(t)";
+    for (inputs, body) in [
+        ("mut t: String", ends.to_string()),
+        ("", format!("let (mut t, n) = both(); {ends}")),
+        ("", format!("match both() {{ (mut t, n) => {{ {ends} }} }}")),
+        ("", format!("for mut t in all {{ return {{ {ends} }}; }} row()")),
+    ] {
+        assert!(view(inputs, &body).is_empty(), "{inputs} {body}");
+    }
+    // Given another text only.
+    let ends = "t = \"Less\".into(); row().key(\"k\").label(t)";
+    assert_eq!(view("mut t: String", ends), ["Less"]);
+    assert_eq!(view("", &format!("let (mut t, n) = both(); {ends}")), ["Less"]);
+}
+
+#[test]
+fn a_function_in_a_function_sees_the_constants_around_it() {
+    let t = one("const S: &str = \"A\";
+        fn f(open: bool) -> El {
+            const S: &str = \"B\";
+            let held = S;
+            fn g() -> El { col().child(row().key(\"inner\").label(S)).child(row().key(\"variable\").label(held)) }
+            fn h(S: &str) -> El { row().key(\"parameter\").label(S) }
+            mod m { fn i() -> El { row().key(\"module\").label(S) } }
+            row().key(\"outer\").label(S)
+        }
+        fn after() -> El { row().key(\"after\").label(S) }");
+    for (key, text) in [("inner", "B"), ("outer", "B"), ("after", "A")] {
+        assert_eq!(named(&t, key), [text], "{key}");
+    }
+    for key in ["variable", "parameter", "module"] {
+        assert!(named(&t, key).is_empty(), "{key}");
+    }
+}
+
+#[test]
+fn a_variable_keeps_only_so_many_texts() {
+    let ifs = (0..300).fold(String::new(), |ifs, i| ifs + &format!("if open {{ t = \"{i}\"; }}\n"));
+    assert_eq!(label_after(&format!("let mut t = \"Less\";\n{ifs}")).len(), super::MOST_ORIGINS);
+}
+
 /// The work grows with the square of the branches at most: with its cube, this took minutes in a debug build.
 #[test]
 fn many_branches_on_one_variable_are_no_problem() {
