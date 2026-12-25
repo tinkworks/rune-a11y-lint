@@ -45,7 +45,8 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 - `src/source.rs`: which files are read, parsing, and the limit on nesting.
 - `src/names.rs`: which calls make an element: Rune's names, imports, the tree's own functions.
 - `src/walk.rs`: from syntax to chains, following an element through variables and branches.
-- `src/rules.rs`: the rules.
+- `src/rules.rs`: what the rules share, and `unnamed-control`. Each other rule is a file in `src/rules/`, with its row in
+  `RULES` and its fixtures in `tests/fixtures/rules/`.
 - `tests/cli.rs`: runs the built binary on `tests/fixtures/`.
 - `tests/stripped/`: takes every name out of an app and asks which controls the rules then find. A control of
   `tests/fixtures/controls` that isn't found is listed in `tests/cli.rs` with its reason. `examples/stripped.rs` does
@@ -58,9 +59,10 @@ In this order. The full plan and its done-when are in tinkworks/mek#471.
 
 1. Read a tree's Rust files and list its builder chains, with `syn`. No files, or a file that can't be parsed, is
    exit code 2. Built.
-2. The rules (`unnamed-control` is built), one at a time, each with a name, its WCAG criterion and a fixture that fails and one that passes. A
-   site that is right on purpose carries `// a11y-ok(<rule>): <why>`.
+2. The rules, each with a name, its WCAG criterion and a fixture that fails and one that passes. A site that is right on
+   purpose carries `// a11y-ok(<rule>): <why>`. Built.
 3. Method names as configuration, with Rune's as the default.
 4. `--base REV`: only what a change adds.
-5. A scoreboard against Rune's `Runtime::a11y_audit` on mek's app, with its rule names (`A11yAuditRule`): every finding here must be one there too.
+5. A scoreboard against Rune's `Runtime::a11y_audit` on mek's app, with its rule names (`A11yAuditRule`): every finding here must be one there too, for the
+   rules it has: `heading-without-level`, `decoration-not-hidden` and `missing-glyph` aren't among them.
 6. `a11yLint()` in mek, then releases.

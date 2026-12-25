@@ -22,6 +22,11 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// The lines of `out` about `rule`. Fixtures for one rule may have mistakes that others find.
+fn of_rule(out: &str, rule: &str) -> String {
+    out.split_inclusive('\n').filter(|l| l.contains(&format!(": {rule} (WCAG "))).collect()
+}
+
 #[test]
 fn prints_its_version() {
     let (code, out, _) = run(&["--version"]);
@@ -89,19 +94,21 @@ app/src/surfaces/mod.rs:4:60: line: text
 #[test]
 fn a_control_without_a_name_is_found() {
     let (code, out, _) = run(&["unnamed"]);
+    let out = of_rule(&out, "unnamed-control");
     let shown: Vec<&str> = out.lines().map(|l| l.split(": ").next().unwrap_or(l)).collect();
     let expected = ["13:16", "17:16", "18:16", "19:16", "20:16", "22:16", "24:16", "30:16", "31:16", "32:16", "51:17", "51:31"]
         .map(|at| format!("unnamed/src/lib.rs:{at}"));
     assert_eq!(shown, expected, "{out}");
-    assert!(out.lines().all(|l| l.contains(": unnamed-control (WCAG 4.1.2): ")), "{out}");
+    assert!(out.lines().all(|l| l.contains("(WCAG 4.1.2): ")), "{out}");
     assert!(out.lines().filter(|l| l.contains("needs a reason")).count() == 1, "{out}");
     assert_eq!(code, Some(1));
 }
 
 #[test]
 fn a_control_with_a_name_or_out_of_sight_is_not() {
-    let (code, out, _) = run(&["named"]);
-    assert_eq!((code, out.as_str()), (Some(0), ""));
+    let (code, out, err) = run(&["named"]);
+    assert_ne!(code, Some(2), "it was checked: {err}");
+    assert_eq!(of_rule(&out, "unnamed-control"), "");
 }
 
 /// Controls of `tests/fixtures/controls` that aren't found without their names, and why.
@@ -117,8 +124,9 @@ const MISSED: &[(&str, &str)] = &[
 /// A rule that is silent everywhere passes every other test of named controls.
 #[test]
 fn a_control_is_found_once_its_name_is_gone() {
-    let (code, out, _) = run(&["controls"]);
-    assert_eq!((code, out.as_str()), (Some(0), ""), "each has a name");
+    let (code, out, err) = run(&["controls"]);
+    assert_ne!(code, Some(2), "it was checked: {err}");
+    assert_eq!(of_rule(&out, "unnamed-control"), "", "each has a name");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/controls");
     let answer = stripped::check(&read(&root, &Names::default()).expect("the fixture parses"));
     let mut missed: Vec<&str> = answer.missed.iter().map(|m| m.key.as_deref().unwrap_or("no key")).collect();
@@ -127,4 +135,79 @@ fn a_control_is_found_once_its_name_is_gone() {
     expected.sort_unstable();
     assert_eq!(missed, expected, "{:?}", answer.missed.iter().map(|m| &m.shown).collect::<Vec<_>>());
     assert_eq!((answer.controls, answer.findings), (35, 29));
+}
+
+/// Each rule, and where its failing fixture has a mistake: the line and column, and the WCAG criterion.
+const RULES: &[(&str, &[(&str, &str)])] = &[
+    ("decoration-not-hidden", &[("9:28", "1.1.1"), ("10:16", "1.1.1"), ("11:16", "1.1.1")]),
+    (
+        "focus-role-mismatch",
+        &[("10:16", "2.1.1"), ("11:16", "2.1.1"), ("12:16", "2.1.1"), ("14:16", "4.1.2"), ("15:16", "4.1.2"), ("17:16", "2.1.1")],
+    ),
+    ("heading-without-level", &[("9:16", "1.3.1"), ("10:16", "1.3.1")]),
+    ("missing-glyph", &[("5:21", "1.1.1"), ("6:45", "1.1.1"), ("7:29", "1.1.1")]),
+    ("unnamed-control", &[("5:16", "4.1.2"), ("6:16", "4.1.2")]),
+    ("unnamed-image", &[("9:16", "1.1.1"), ("11:16", "1.1.1"), ("12:16", "1.1.1"), ("14:16", "1.1.1"), ("15:16", "1.1.1")]),
+];
+
+#[test]
+fn each_rule_finds_its_mistakes_and_nothing_else() {
+    for (rule, places) in RULES {
+        let fails = format!("rules/{rule}/fails.rs");
+        let (code, out, _) = run(&[&fails]);
+        let expected: Vec<String> = places.iter().map(|(at, wcag)| format!("{fails}:{at}: {rule} (WCAG {wcag})")).collect();
+        let shown: Vec<&str> = out.lines().map(|l| l.split_once("): ").map_or(l, |(start, _)| start)).collect();
+        let shown: Vec<String> = shown.iter().map(|l| format!("{l})")).collect();
+        assert_eq!((code, shown), (Some(1), expected), "{out}");
+
+        let (code, out, _) = run(&[&format!("rules/{rule}/passes.rs")]);
+        assert_eq!((code, out.as_str()), (Some(0), ""), "{rule}");
+    }
+}
+
+/// A pardon works for the rule it names, and only with a reason.
+#[test]
+fn a_pardon_without_a_reason_is_a_finding() {
+    let dir = scratch("pardon");
+    let file = dir.join("a.rs");
+    let check = |text: &str| {
+        std::fs::write(&file, text).expect("write a file");
+        let (code, out, _) = run(&[file.to_str().expect("UTF-8")]);
+        let found: Vec<String> = out.lines().map(|l| l.rsplit_once("a.rs:").map_or(l, |(_, l)| l).to_string()).collect();
+        (code, found)
+    };
+    let view = |mark: &str, element: &str| format!("fn view() -> El {{\n    col()\n        {mark}\n        .child({element})\n}}\n");
+    let image = "canvas(shape())";
+    let needs =
+        |at: &str| format!("{at}: unnamed-image (WCAG 1.1.1): `a11y-ok(unnamed-image)` needs a reason: `// a11y-ok(unnamed-image): why`");
+
+    assert_eq!(check(&view("// a11y-ok(unnamed-image): it decorates", image)), (Some(0), vec![]));
+    // Reported once, where the mistake is; and at the comment when there is no mistake.
+    for mark in ["// a11y-ok(unnamed-image)", "// a11y-ok(unnamed-image):", "// a11y-ok(unnamed-image): "] {
+        assert_eq!(check(&view(mark, image)), (Some(1), vec![needs("4:16")]), "{mark:?}");
+        assert_eq!(check(&view(mark, "text(\"é\")")), (Some(1), vec![needs("3:9")]), "{mark:?}");
+    }
+    let (code, found) = check(&view("// a11y-ok(missing-glyph): another rule", image));
+    assert!(code == Some(1) && found.len() == 1 && !found[0].contains("reason"), "{found:?}");
+    // Words about a mark aren't one, and tests aren't checked.
+    assert_eq!(check(&view("// Write a11y-ok(unnamed-image) here", "el()")), (Some(0), vec![]));
+    let test =
+        format!("fn view() -> El {{ col().child(el()) }}\n#[cfg(test)]\nmod tests {{\n{}}}\n", view("// a11y-ok(unnamed-image)", image));
+    assert_eq!(check(&test), (Some(0), vec![]));
+}
+
+/// An app with a font of its own may have any glyph in it, and one that asks for the web's focus reaches what is pressed.
+#[test]
+fn what_an_app_sets_for_all_its_views_counts() {
+    let dir = scratch("app-wide");
+    let root = dir.to_str().expect("UTF-8");
+    let view = "fn view() -> El { col().child(text(\"\\u{f013}\")).child(el().role(\"switch\").label(\"On\").on_press(go)) }";
+    std::fs::write(dir.join("a.rs"), view).expect("write a file");
+    let rules = |out: &str| out.lines().filter_map(|l| l.split(": ").nth(1)).map(String::from).collect::<Vec<_>>();
+    assert_eq!(rules(&run(&[root]).1), ["missing-glyph (WCAG 1.1.1)", "focus-role-mismatch (WCAG 2.1.1)"]);
+    std::fs::write(dir.join("b.rs"), "const ICONS: &[u8] = include_bytes!(\"icons.ttf\");").expect("write a file");
+    assert_eq!(rules(&run(&[root]).1), ["focus-role-mismatch (WCAG 2.1.1)"]);
+    std::fs::write(dir.join("c.rs"), "fn start(cx: &mut Cx<State>) { cx.web_focus(); }").expect("write a file");
+    let (code, out, _) = run(&[root]);
+    assert_eq!((code, out.as_str()), (Some(0), ""));
 }
