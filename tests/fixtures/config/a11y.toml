@@ -1,0 +1,6 @@
+[methods]
+child = ["with"]
+children = ["with_all"]
+focusable = ["takes_focus"]
+label = ["named", "titled"]
+role = ["kind"]
