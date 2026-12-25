@@ -51,6 +51,15 @@ enum StandsFor<'a> {
     Path(Vec<String>),
 }
 
+/// What one look-up has done so far.
+struct Looking {
+    /// How many imports it may still follow.
+    left: usize,
+    /// The names whose globs it has followed, each with its module and the file it is seen from. Going there again finds
+    /// nothing new, and would use up `left` in a circle.
+    seen: HashSet<(Option<usize>, Module, String)>,
+}
+
 /// Where a type is written.
 #[derive(Clone, Copy)]
 pub(crate) struct Around<'a> {
@@ -65,7 +74,8 @@ impl Around<'_> {
         if !written.last().is_some_and(|l| self.types.said.contains(l)) {
             return Returns::Other;
         }
-        self.types.look(Some(self.file), self.module, written, &mut { MOST_IMPORTS }).unwrap_or(Returns::Other)
+        let mut looking = Looking { left: MOST_IMPORTS, seen: HashSet::new() };
+        self.types.look(Some(self.file), self.module, written, &mut looking).unwrap_or(Returns::Other)
     }
 }
 
@@ -144,26 +154,33 @@ impl Types {
         all.iter().filter(move |n| file.is_none_or(|f| f == n.file))
     }
 
-    /// What the path `written` in `module` means, if it is found. `left` is how many imports may still be followed.
-    fn look(&self, file: Option<usize>, module: &Module, written: &[String], left: &mut usize) -> Option<Returns> {
+    /// What the path `written` in `module` means, if it is found.
+    fn look(&self, file: Option<usize>, module: &Module, written: &[String], looking: &mut Looking) -> Option<Returns> {
         let (name, before) = written.split_last()?;
-        let to = self.reach(file, module, before, left)?;
+        let to = self.reach(file, module, before, looking)?;
         let file = file.filter(|_| to == *module);
-        let mut own = self.own(file, &to, name).map(|n| n.means);
-        if let Some(first) = own.next() {
+        let own: Vec<&Named> = self.own(file, &to, name).collect();
+        // `use app::Ui;` in `main.rs` says nothing here, and doesn't hide what `lib.rs` says.
+        let hidden =
+            |n: &Named| n.path.is_some() && n.means == Returns::Other && own.iter().any(|o| o.file != n.file && o.means != Returns::Other);
+        let mut means = own.iter().filter(|n| !hidden(n)).map(|n| n.means);
+        if let Some(first) = means.next() {
             // Two of one name, each under its own `cfg`: known only if they agree.
-            return Some(if own.all(|m| m == first) { first } else { Returns::Other });
+            return Some(if means.all(|m| m == first) { first } else { Returns::Other });
         }
         let globs = &self.scopes.get(&to)?.globs;
+        if !looking.seen.insert((file, to.clone(), name.clone())) {
+            return None;
+        }
         globs.iter().filter(|(f, _)| file.is_none_or(|file| file == *f)).find_map(|(_, glob)| {
-            *left = left.checked_sub(1)?;
+            looking.left = looking.left.checked_sub(1)?;
             let path: Vec<String> = glob.iter().chain([name]).cloned().collect();
-            self.look(file, &to, &path, left)
+            self.look(file, &to, &path, looking)
         })
     }
 
     /// The module that the path `written` in `module` names, through what each module on the way imports.
-    fn reach(&self, file: Option<usize>, module: &Module, written: &[String], left: &mut usize) -> Option<Module> {
+    fn reach(&self, file: Option<usize>, module: &Module, written: &[String], looking: &mut Looking) -> Option<Module> {
         let mut at = module.clone();
         for (i, name) in written.iter().enumerate() {
             match name.as_str() {
@@ -182,8 +199,8 @@ impl Types {
             // `use list::{self, Row}` says no more of `list`.
             let import = self.own(file, &at, name).filter_map(|n| n.path.as_ref()).find(|p| p.first() != Some(name));
             if let Some(path) = import {
-                *left = left.checked_sub(1)?;
-                at = self.reach(file, &at, path, left)?;
+                looking.left = looking.left.checked_sub(1)?;
+                at = self.reach(file, &at, path, looking)?;
             } else {
                 at.path.push(name.clone());
             }

@@ -100,10 +100,11 @@ impl Names {
         if holds.found { Returns::Holds } else { Returns::Other }
     }
 
-    /// Whether the method `sig` of `owner` may be called on an element, going by its types. `open` says that it is in a
-    /// trait, or in an `impl` for any type. There a method that takes `self` by value counts whatever it returns: that may
-    /// be another name of the element's type, or a struct that holds the element.
-    pub(crate) fn on_element(&self, around: Around<'_>, owner: Option<&str>, open: bool, sig: &syn::Signature) -> bool {
+    /// Whether the method `sig` of `owner` may be called on an element, going by its types. `element` says that `owner` is
+    /// the element's type, and `open` that it is in a trait, or in an `impl` for any type. There a method that takes
+    /// `self` by value counts whatever it returns: that may be another name of the element's type, or a struct that holds
+    /// the element.
+    pub(crate) fn on_element(&self, around: Around<'_>, owner: Option<&str>, element: bool, open: bool, sig: &syn::Signature) -> bool {
         let Some(this) = sig.receiver() else { return false };
         let gives = |name: &str| {
             let mut holds = Holds { element: name, around: None, found: false };
@@ -112,9 +113,8 @@ impl Names {
         };
         let takes = matches!(this.kind, syn::ReceiverKind::Value);
         let changes = this.mutability.is_some();
-        // A trait's name is no other name of the element's type.
-        let of_element = |o: &str| o == self.element || (!open && around.means(&[o.to_string()]) == Returns::Element);
-        owner.is_some_and(of_element)
+        element
+            || owner == Some(self.element.as_str())
             || self.returns(around, &sig.output) == Returns::Element
             || (open && (takes || changes || gives("Self") || owner.is_some_and(gives)))
     }

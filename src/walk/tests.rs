@@ -212,6 +212,38 @@ fn another_name_of_the_element_s_type_is_found_in_its_module() {
 }
 
 #[test]
+fn a_circle_of_globs_hides_no_name_a_later_glob_brings() {
+    for globs in ["pub use list::*; pub use ui::*;", "pub use ui::*; pub use list::*;"] {
+        let list = "use super::*; fn f() -> Ui { row() }";
+        let files = [("app/src/lib.rs", globs), ("app/src/ui.rs", "pub type Ui = El;"), ("app/src/list.rs", list)];
+        assert_eq!(returned(&files, "f"), Returns::Element, "{globs}");
+    }
+}
+
+#[test]
+fn a_binary_s_import_from_its_library_hides_no_name() {
+    let list = ("app/src/list.rs", "fn f() -> crate::Ui { row() }");
+    let ui = ("app/src/ui.rs", "pub type Ui = El;");
+    let lib = ("app/src/lib.rs", "pub use ui::Ui;");
+    let files = [lib, ("app/src/main.rs", "use app::Ui;"), ui, list];
+    assert_eq!(returned(&files, "f"), Returns::Element);
+    let files = [lib, ("app/src/main.rs", "struct Ui;"), ui, list];
+    assert_eq!(returned(&files, "f"), Returns::Other, "a type of its own disagrees");
+    let files = [("app/src/lib.rs", "#[cfg(a)] pub use ui::Ui; #[cfg(b)] pub use other::Ui;"), ui, list];
+    assert_eq!(returned(&files, "f"), Returns::Other, "two of one file disagree");
+}
+
+#[test]
+fn an_impl_for_a_name_in_another_module_is_the_element_s() {
+    for (owner, is) in [("ui::Ui", true), ("crate::ui::Ui", true), ("rune::El", true), ("ui::Row", false), ("Ui", false)] {
+        let list = format!("use crate::ui; impl Named for {owner} {{ fn named(&self) {{}} }}");
+        let t = tree(&[("app/src/ui.rs", "pub type Ui = El; pub struct Row;"), ("app/src/list.rs", &list)]);
+        let named = t.functions.iter().find(|f| f.name == "named").expect("the method is read");
+        assert_eq!(named.on_element, is, "{owner}");
+    }
+}
+
+#[test]
 fn a_type_of_the_same_name_is_not_the_element_s() {
     for uses in [
         "fn f() -> Ui { ui() }",

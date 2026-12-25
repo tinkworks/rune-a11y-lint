@@ -43,7 +43,7 @@ pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], names: &
                 .any(|n| tests.contains(&Module { root: module.root.clone(), path: module.path.get(..n).unwrap_or_default().to_vec() }));
             // `tests.rs`, or anything under a `tests` directory.
             let by_name = module.path.iter().any(|p| p == "tests");
-            At { file, module: module.clone(), owner: None, open: false, test: declared || by_name }
+            At { file, module: module.clone(), owner: None, open: false, element: false, test: declared || by_name }
         })
     };
     for (file, at) in parsed.iter().zip(contexts()) {
@@ -87,6 +87,8 @@ struct At {
     owner: Option<String>,
     /// Whether the owner is a trait, or any type: `impl<T: Into<El>> Named for T`.
     open: bool,
+    /// Whether the owner is the element's type, by any of its names.
+    element: bool,
     test: bool,
 }
 
@@ -107,6 +109,7 @@ impl At {
         let before = self.clone();
         self.owner = owner;
         self.open = false;
+        self.element = false;
         self.test |= test_only(attrs);
         before
     }
@@ -213,7 +216,7 @@ impl Collector<'_> {
             test: self.at.test || test_only(attrs),
             origins: Origins::default(),
             callers: 0,
-            on_element: self.names.on_element(around, self.at.owner.as_deref(), self.at.open, sig),
+            on_element: self.names.on_element(around, self.at.owner.as_deref(), self.at.element, self.at.open, sig),
             passed: false,
         };
         let known = Known {
@@ -278,6 +281,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         let before = self.at.enter_owner(type_name(&i.self_ty), &i.attrs);
         self.at.open = i.generics.type_params().any(|p| Some(p.ident.to_string()) == self.at.owner);
+        self.at.element = !self.at.open && self.names.is_element(self.at.around(&self.table), &i.self_ty);
         visit::visit_item_impl(self, i);
         self.at = before;
     }
