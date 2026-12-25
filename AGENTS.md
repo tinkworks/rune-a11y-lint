@@ -51,6 +51,8 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 - `tests/stripped/`: takes every name out of an app and asks which controls the rules then find. A control of
   `tests/fixtures/controls` that isn't found is listed in `tests/cli.rs` with its reason. `examples/stripped.rs` does
   the same for any app.
+- `scripts/scoreboard.sh`: compares the findings on mek's app with Rune's audit of it, drawn. `tests/scoreboard/` marks the
+  copy that is drawn and compares; `examples/scoreboard.rs` runs it; `scripts/scoreboard/` goes into the copy.
 - `mek/pull-request.js`: what [mek](https://github.com/tinkworks/mek) checks on a pull request, beside `ci.yml`.
 
 ## Next
@@ -64,5 +66,6 @@ In this order. The full plan and its done-when are in tinkworks/mek#471.
 3. Method names as configuration, with Rune's as the default.
 4. `--base REV`: only what a change adds.
 5. A scoreboard against Rune's `Runtime::a11y_audit` on mek's app, with its rule names (`A11yAuditRule`): every finding here must be one there too, for the
-   rules it has: `heading-without-level`, `decoration-not-hidden` and `missing-glyph` aren't among them.
+   rules it has: `heading-without-level`, `decoration-not-hidden` and `missing-glyph` aren't among them. Built:
+   `scripts/scoreboard.sh`.
 6. `a11yLint()` in mek, then releases.
