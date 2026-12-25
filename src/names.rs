@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use syn::visit::{self, Visit};
 
 use crate::tree::Returns;
+use crate::types::{Around, Types};
 
 /// The names that say what an element is. The default is Rune's.
 #[derive(Clone, Debug)]
@@ -84,13 +85,17 @@ impl Default for Names {
 }
 
 impl Names {
+    /// What `ty`, written `around` there, says about elements.
+    pub(crate) fn returns(&self, around: Around<'_>, ty: &syn::ReturnType) -> Returns {
+        if let syn::ReturnType::Type(_, ty) = ty { self.says(around, ty) } else { Returns::Other }
+    }
+
     /// What `ty` says about elements.
-    pub(crate) fn returns(&self, ty: &syn::ReturnType) -> Returns {
-        let syn::ReturnType::Type(_, ty) = ty else { return Returns::Other };
-        if self.is_element(ty) {
+    pub(crate) fn says(&self, around: Around<'_>, ty: &syn::Type) -> Returns {
+        if self.is_element(around, ty) {
             return Returns::Element;
         }
-        let mut holds = Holds { element: &self.element, found: false };
+        let mut holds = Holds { element: &self.element, around: Some(around), found: false };
         holds.visit_type(ty);
         if holds.found { Returns::Holds } else { Returns::Other }
     }
@@ -98,39 +103,56 @@ impl Names {
     /// Whether the method `sig` of `owner` may be called on an element, going by its types. `open` says that it is in a
     /// trait, or in an `impl` for any type. There a method that takes `self` by value counts whatever it returns: that may
     /// be another name of the element's type, or a struct that holds the element.
-    pub(crate) fn on_element(&self, owner: Option<&str>, open: bool, sig: &syn::Signature) -> bool {
+    pub(crate) fn on_element(&self, around: Around<'_>, owner: Option<&str>, open: bool, sig: &syn::Signature) -> bool {
         let Some(this) = sig.receiver() else { return false };
         let gives = |name: &str| {
-            let mut holds = Holds { element: name, found: false };
+            let mut holds = Holds { element: name, around: None, found: false };
             holds.visit_return_type(&sig.output);
             holds.found
         };
         let takes = matches!(this.kind, syn::ReceiverKind::Value);
         let changes = this.mutability.is_some();
-        owner == Some(self.element.as_str())
-            || self.returns(&sig.output) == Returns::Element
+        // A trait's name is no other name of the element's type.
+        let of_element = |o: &str| o == self.element || (!open && around.means(&[o.to_string()]) == Returns::Element);
+        owner.is_some_and(of_element)
+            || self.returns(around, &sig.output) == Returns::Element
             || (open && (takes || changes || gives("Self") || owner.is_some_and(gives)))
     }
 
-    /// Whether `ty` is the element's type, or a reference to it.
-    pub(crate) fn is_element(&self, ty: &syn::Type) -> bool {
+    /// Whether `ty` is the element's type, by its own name or another that the tree gives it, or a reference to it.
+    pub(crate) fn is_element(&self, around: Around<'_>, ty: &syn::Type) -> bool {
         match ty {
-            syn::Type::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == self.element.as_str()),
-            syn::Type::Reference(r) => self.is_element(&r.elem),
-            syn::Type::Paren(p) => self.is_element(&p.elem),
+            syn::Type::Path(p) => {
+                p.path.segments.last().is_some_and(|s| s.ident == self.element.as_str())
+                    || around.means(&written(&p.path)) == Returns::Element
+            }
+            syn::Type::Reference(r) => self.is_element(around, &r.elem),
+            syn::Type::Paren(p) => self.is_element(around, &p.elem),
             _ => false,
         }
     }
 }
 
+/// The names of `path`, without what they are given: `Option` of `Option<El>`.
+pub(crate) fn written(path: &syn::Path) -> Vec<String> {
+    path.segments.iter().map(|s| s.ident.to_string()).collect()
+}
+
 struct Holds<'a> {
     element: &'a str,
+    /// Where it is written, if other names of the element's type count too.
+    around: Option<Around<'a>>,
     found: bool,
 }
 
 impl<'ast> Visit<'ast> for Holds<'_> {
     fn visit_ident(&mut self, i: &'ast proc_macro2::Ident) {
         self.found |= i == self.element;
+    }
+
+    fn visit_path(&mut self, p: &'ast syn::Path) {
+        self.found |= self.around.is_some_and(|a| a.means(&written(p)) != Returns::Other);
+        visit::visit_path(self, p);
     }
 }
 
@@ -192,7 +214,7 @@ impl Imports {
         imports
     }
 
-    fn add(&mut self, tree: &syn::UseTree, path: &mut Vec<String>) {
+    pub(crate) fn add(&mut self, tree: &syn::UseTree, path: &mut Vec<String>) {
         match tree {
             syn::UseTree::Path(p) => {
                 path.push(p.ident.to_string());
@@ -261,6 +283,7 @@ pub(crate) struct Table {
     pub(crate) constants: HashMap<String, Vec<Known>>,
     /// What each is given, by its [`Known::id`].
     pub(crate) given: Vec<Given>,
+    pub(crate) types: Types,
 }
 
 /// Constants that name one another are followed this far, so a circle ends.
@@ -287,7 +310,9 @@ impl Table {
     pub(crate) fn call(&self, names: &Names, here: &Here<'_>, written: &[String]) -> Called {
         let full = Self::full(here, written);
         let Some((last, before)) = full.split_last() else { return Called::Other };
-        if before.last() == Some(&names.element) {
+        let of_type = written.split_last().map_or_default(|(_, before)| before);
+        let around = Around { types: &self.types, file: here.file, module: here.module };
+        if before.last() == Some(&names.element) || around.means(of_type) == Returns::Element {
             return Called::Builder(format!("{}::{last}", names.element));
         }
         let found = Self::free(&self.free, here, last, before, names.builders.contains(last));

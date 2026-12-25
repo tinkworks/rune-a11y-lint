@@ -44,6 +44,7 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 - `src/tree.rs`: what was read (`Tree`, `Chain`, `Function`, `Hook`) and the questions a rule asks (`find`, `elements`).
 - `src/source.rs`: which files are read, parsing, and the limit on nesting.
 - `src/names.rs`: which calls make an element: Rune's names, imports, the tree's own functions.
+- `src/types.rs`: which other names a tree gives the element's type: `type Ui = El;`, `use rune::El as Ui;`.
 - `src/walk.rs`: from syntax to chains, following an element through variables and branches.
 - `src/rules.rs`: what the rules share, and `unnamed-control`. Each other rule is a file in `src/rules/`, with its row in
   `RULES` and its fixtures in `tests/fixtures/rules/`.

@@ -157,6 +157,82 @@ fn a_helper_gives_the_chains_it_returns() {
     assert_eq!(t.elements().count(), 0, "each is returned, and may be gone on with");
 }
 
+/// What each function of `files` returns, by its name.
+fn returned(files: &[(&str, &str)], name: &str) -> Returns {
+    let t = tree(files);
+    let mut found = t.functions.iter().filter(|f| f.name == name);
+    let first = found.next().unwrap_or_else(|| panic!("no function {name:?}"));
+    assert!(found.next().is_none(), "two functions {name:?}");
+    first.returns
+}
+
+#[test]
+fn another_name_of_the_element_s_type_is_followed() {
+    for name in ["type Ui = El;", "use rune::El as Ui;", "use rune::{row, El as Ui};", "type Ui = Last; type Last = Mid; type Mid = El;"] {
+        let t = one(&format!(
+            "{name}
+            fn toolbar() -> Ui {{ row().key(\"bar\") }}
+            fn maybe() -> Option<Ui> {{ None }}
+            fn view(given: Ui) -> El {{ given.key(\"given\"); toolbar().key(\"view\") }}"
+        ));
+        let returns: Vec<Returns> = t.functions.iter().map(|f| f.returns).collect();
+        assert_eq!(returns, [Returns::Element, Returns::Holds, Returns::Element], "{name}");
+        assert!(keyed(&t, "bar").1.returned, "{name}");
+        assert!(matches!(&keyed(&t, "given").1.start, Start::Element { .. }), "{name}");
+        let Start::Function { function: Some(0), .. } = keyed(&t, "view").1.start else { panic!("{name}: a helper starts it") };
+    }
+    let t = one("type Ui = El; impl Named for Ui { fn named(&self) {} } fn view() -> Ui { Ui::new().key(\"new\") }");
+    assert!(t.functions[0].on_element, "it is a method of the element");
+    assert!(matches!(&keyed(&t, "new").1.start, Start::Builder { name, .. } if name == "El::new"));
+}
+
+#[test]
+fn another_name_of_a_type_with_an_element_in_it_is_followed() {
+    assert_eq!(returned(&[("src/ui.rs", "type All = Vec<Ui>; type Ui = El; fn f() -> All { all() }")], "f"), Returns::Holds);
+}
+
+#[test]
+fn another_name_of_the_element_s_type_is_found_in_its_module() {
+    for ui in ["pub type Ui = El;", "pub use rune::El as Ui;"] {
+        for (lib, uses) in [
+            ("", "use crate::ui::Ui; fn f() -> Ui { row() }"),
+            ("", "use crate::ui::Ui as View; fn f() -> View { row() }"),
+            ("", "use crate::ui; fn f() -> ui::Ui { row() }"),
+            ("", "use crate::ui::*; fn f() -> Ui { row() }"),
+            ("", "use super::ui::{self as u}; fn f() -> u::Ui { row() }"),
+            ("", "use crate::ui::Ui; mod inner { use super::*; fn f() -> Ui { row() } }"),
+            ("pub use ui::Ui;", "fn f() -> crate::Ui { row() }"),
+            ("pub use ui::*;", "use crate::Ui; fn f() -> Ui { row() }"),
+            ("pub mod all { pub use crate::ui; }", "use crate::all::ui::Ui; fn f() -> Ui { row() }"),
+        ] {
+            let files = [("app/src/lib.rs", lib), ("app/src/ui.rs", ui), ("app/src/list.rs", uses)];
+            assert_eq!(returned(&files, "f"), Returns::Element, "{ui} {lib} {uses}");
+        }
+    }
+}
+
+#[test]
+fn a_type_of_the_same_name_is_not_the_element_s() {
+    for uses in [
+        "fn f() -> Ui { ui() }",
+        "struct Ui; fn f() -> Ui { ui() }",
+        "use crate::ui::*; struct Ui; fn f() -> Ui { ui() }",
+        "use other::Ui; fn f() -> Ui { ui() }",
+        "mod inner { use rune::El as Ui; } use other::Ui; fn f() -> Ui { ui() }",
+        "fn f() -> Ui { type Ui = El; ui() }",
+        "#[cfg(a)] type Ui = El; #[cfg(b)] type Ui = u8; fn f() -> Ui { ui() }",
+        // Circles end.
+        "type Ui = Other; type Other = Ui; fn f() -> Ui { ui() }",
+        "use self::a::*; mod a { pub use super::b::*; } mod b { pub use super::a::*; } fn f() -> Ui { ui() }",
+        "use a::x as b; use b::x as a; fn f() -> a::Ui { ui() }",
+    ] {
+        let files = [("app/src/ui.rs", "pub type Ui = El;"), ("app/src/list.rs", uses), ("other/src/list.rs", "type Ui = El;")];
+        assert_eq!(returned(&files, "f"), Returns::Other, "{uses}");
+    }
+    let files = [("src/main.rs", "struct Ui; fn f() -> Ui { ui() }"), ("src/lib.rs", "pub type Ui = El;")];
+    assert_eq!(returned(&files, "f"), Returns::Other, "a binary's root isn't the library's");
+}
+
 #[test]
 fn a_closure_held_by_a_variable_is_a_function() {
     let t = one("fn view() -> El {
