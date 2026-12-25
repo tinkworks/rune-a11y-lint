@@ -167,6 +167,11 @@ pub struct Arg {
     /// Every string literal in it that isn't in an argument of a nested chain: both of
     /// `if open { "Less" } else { "More" }`.
     pub strings: Vec<Text>,
+    /// The string literals that the constant or variable it names may hold, by place: `"Save"` of `text(SAVE)`. They are
+    /// written somewhere else, so none is in [`Arg::strings`]. Empty where the name can't be told (a parameter, two
+    /// constants it may be) and where its value holds none in sight. Like `strings`, these needn't be all: after
+    /// `let t = if open { "Less" } else { more() }` only `"Less"` is seen.
+    pub named: Vec<Text>,
     /// The chains whose elements it gives: written in it, or held by a variable it names.
     pub elements: Vec<usize>,
 }

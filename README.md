@@ -59,6 +59,9 @@ The library reads the chains, and other tools for Rune can use it. `read(root, &
 - each **chain**: how it begins (a builder, a function of the tree, a variable, or out of sight), its calls in order,
   each argument with its place, its string literals and the elements in it, and the function around it. A call such as
   `.label("Save")` on something out of sight is listed too, with its start marked unknown;
+- for an argument that is the name of a constant or a variable, the string literals that this may hold, with their places
+  (`named`): `"Save"` of `text(SAVE)`. A parameter, a name that two constants share and a string changed in place
+  (`push_str`) give none;
 - whether it goes into another element as it is (`used`), or is **handed on** to a function, a tuple or a struct, where
   more may happen to it. Then no rule reports it. A list in a variable is followed if it is only filled and given to
   `.children()`;

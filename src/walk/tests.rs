@@ -398,6 +398,133 @@ fn a_string_that_only_decides_is_no_text() {
     assert_eq!((strings(0), strings(1)), (vec!["Less", "More", "None"], vec![]));
 }
 
+/// What the first argument of the last call names, in the chain with `.key(key)`.
+fn named(t: &Tree, key: &str) -> Vec<String> {
+    let (_, c) = keyed(t, key);
+    let arg = &c.calls.last().expect("it has the key").args[0];
+    assert!(arg.strings.is_empty(), "what is written somewhere else isn't in the argument");
+    arg.named.iter().map(|s| s.value.clone()).collect()
+}
+
+/// What `.label(t)` names after `body`, in a function with the parameters `open: bool` and `given: &str`.
+fn label_after(body: &str) -> Vec<String> {
+    let text = format!("const SAVE: &str = \"Save\";\nfn view(open: bool, given: &str) -> El {{ {body}\nrow().key(\"k\").label(t) }}");
+    named(&one(&text), "k")
+}
+
+#[test]
+fn an_argument_gives_the_text_of_the_name_it_is() {
+    let t = one(
+        "const SAVE: &str = \"Save\";\n\nfn view() -> El {\n    let held = \"Held\";\n    row().child(text(SAVE)).child(text(held)).label(&SAVE)\n}",
+    );
+    let args = t.chains.iter().filter_map(|c| if let Start::Builder { args, .. } = &c.start { args.first() } else { None });
+    let seen: Vec<_> = args.chain(&t.chains[0].calls[2].args).map(|a| (&a.kind, a.strings.len(), a.named.as_slice())).collect();
+    let [(save, 0, [a]), (held, 0, [b]), (_, 0, [c])] = seen.as_slice() else { panic!("{seen:?}") };
+    assert_eq!((*save, *held), (&ArgKind::Name("SAVE".into()), &ArgKind::Name("held".into())));
+    assert_eq!((a.value.as_str(), t.show(&a.place), t.text(&a.place)), ("Save", "src/ui.rs:1:20".into(), "\"Save\""));
+    assert_eq!((b.value.as_str(), t.show(&b.place), t.text(&b.place)), ("Held", "src/ui.rs:4:16".into(), "\"Held\""));
+    assert_eq!(a, c);
+}
+
+#[test]
+fn a_variable_gives_every_text_it_may_hold() {
+    for (body, expected) in [
+        ("let t = if open { \"Less\" } else { \"More\" };", vec!["Less", "More"]),
+        ("let t = match given { \"a\" => \"A\", _ => { let b = \"B\"; b } };", vec!["A", "B"]),
+        ("let t; if open { t = \"Less\"; } else { t = \"More\"; }", vec!["Less", "More"]),
+        ("let mut t = \"Less\"; if open { t = \"More\"; }", vec!["Less", "More"]),
+        ("let mut t = \"Less\"; t = \"More\";", vec!["More"]),
+        ("let t = if open { \"Less\" } else { return row() };", vec!["Less"]),
+        ("let a = SAVE; let t: &str = a;", vec!["Save"]),
+        ("let t = String::from(\"Less\");", vec!["Less"]),
+        ("let t = \"Less\".to_string();", vec!["Less"]),
+        ("let t = find(given).unwrap_or(\"None\");", vec!["None"]),
+        ("let t = if open { \"Less\" } else { more() };", vec!["Less"]),
+        ("let t = \"Less\"; let s = format!(\"{t}\", t = SAVE);", vec!["Less"]),
+        ("let t = \"Less\"; { let t = \"More\"; }", vec!["Less"]),
+    ] {
+        assert_eq!(label_after(body), expected, "{body}");
+    }
+    let t = one("fn view(n: usize) -> El { let t = format!(\"{n} left\"); row().key(\"k\").label(t) }");
+    let text = &t.chains[0].calls[1].args[0].named[0];
+    assert_eq!((text.value.as_str(), text.in_macro.as_deref()), ("{n} left", Some("format")));
+}
+
+#[test]
+fn a_name_that_cannot_be_told_gives_no_text() {
+    for body in [
+        "let t = given;",
+        "let t = \"Less\"; let t = given;",
+        "let SAVE = given; let t = SAVE;",
+        // What a function makes of it isn't known.
+        "let t = tr(\"less\");",
+        "let t = \"Less\".len();",
+        // Changed in place.
+        "let mut t = String::from(\"Less\"); t.push_str(given);",
+        "let mut t = String::from(\"Less\"); t += given;",
+        "let mut t = String::from(\"Less\"); fill(&mut t);",
+        "let mut t = String::new(); t = \"Less\".into(); write!(t, \"{given}\");",
+        "let mut t = \"Less\"; (t, _) = given.split_at(1);",
+    ] {
+        assert!(label_after(body).is_empty(), "{body}");
+    }
+    let t = one("fn view() -> El { let mut t = \"a\"; for x in all { row().key(\"k\").label(t); t = x; } row() }");
+    assert!(named(&t, "k").is_empty(), "the time before may have left something else in it");
+}
+
+#[test]
+fn a_constant_is_found_by_its_path() {
+    let t = tree(&[
+        (
+            "src/labels.rs",
+            "pub const SAVE: &str = \"Save\";\npub static OPEN: &str = &SAVE;\npub const A: &str = B;\npub const B: &str = A;",
+        ),
+        ("src/other.rs", "pub const SAVE: &str = \"Other\";\npub static mut NOW: &str = \"Now\";"),
+        (
+            "src/ui.rs",
+            "use crate::labels::{self, OPEN, SAVE as KEEP};
+            use crate::labels::A;
+            #[cfg(unix)] const TWICE: &str = \"One\";
+            #[cfg(windows)] const TWICE: &str = \"Two\";
+            const HERE: &str = \"Here\";
+            struct Bar;
+            impl Bar {
+                const NAME: &'static str = \"Bar\";
+                fn view() -> El {
+                    const HERE: &str = \"Inside\";
+                    col()
+                        .child(row().key(\"module\").label(labels::SAVE))
+                        .child(row().key(\"renamed\").label(KEEP))
+                        .child(row().key(\"through\").label(OPEN))
+                        .child(row().key(\"owned\").label(Self::NAME))
+                        .child(row().key(\"typed\").label(Bar::NAME))
+                        .child(row().key(\"inside\").label(HERE))
+                        .child(row().key(\"circle\").label(A))
+                        .child(row().key(\"twice\").label(TWICE))
+                        .child(row().key(\"changes\").label(crate::other::NOW))
+                        .child(row().key(\"trait\").label(<Bar as Named>::NAME))
+                        .child(row().key(\"nowhere\").label(SAVE))
+                }
+            }
+            fn after() -> El { row().key(\"outside\").label(HERE) }",
+        ),
+    ]);
+    for (key, text) in [
+        ("module", "Save"),
+        ("renamed", "Save"),
+        ("through", "Save"),
+        ("owned", "Bar"),
+        ("typed", "Bar"),
+        ("inside", "Inside"),
+        ("outside", "Here"),
+    ] {
+        assert_eq!(named(&t, key), [text], "{key}");
+    }
+    for key in ["circle", "twice", "changes", "trait", "nowhere"] {
+        assert!(named(&t, key).is_empty(), "{key}");
+    }
+}
+
 /// The work grows with the square of the branches at most: with its cube, this took minutes in a debug build.
 #[test]
 fn many_branches_on_one_variable_are_no_problem() {

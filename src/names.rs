@@ -201,7 +201,7 @@ impl<'ast> Visit<'ast> for Imports {
     }
 }
 
-/// One function, as much as a call needs to find it.
+/// One function or constant, as much as a use of its name needs to find it.
 #[derive(Debug)]
 pub(crate) struct Known {
     pub(crate) id: usize,
@@ -210,6 +210,16 @@ pub(crate) struct Known {
     pub(crate) owner: Option<String>,
     pub(crate) element: bool,
     pub(crate) on_element: bool,
+}
+
+/// What a constant is given.
+#[derive(Debug)]
+pub(crate) enum Given {
+    /// A string literal, an index into the walk's texts.
+    Text(usize),
+    /// Another constant, by the path written there.
+    Name(Vec<String>),
+    Other,
 }
 
 /// What a call by some name is.
@@ -221,12 +231,19 @@ pub(crate) enum Called {
     Other,
 }
 
-/// Every function of the tree by its name.
+/// Every function and constant of the tree by its name.
 #[derive(Debug, Default)]
 pub(crate) struct Table {
     pub(crate) free: HashMap<String, Vec<Known>>,
     pub(crate) methods: HashMap<String, Vec<Known>>,
+    /// Each `const` and `static` outside a function's body.
+    pub(crate) constants: HashMap<String, Vec<Known>>,
+    /// What each is given, by its [`Known::id`].
+    pub(crate) given: Vec<Given>,
 }
+
+/// Constants that name one another are followed this far, so a circle ends.
+const MOST_NAMES: usize = 8;
 
 /// Where a call is written.
 pub(crate) struct Here<'a> {
@@ -252,7 +269,7 @@ impl Table {
         if before.last() == Some(&names.element) {
             return Called::Builder(format!("{}::{last}", names.element));
         }
-        let found = self.free(here, last, before, names.builders.contains(last));
+        let found = Self::free(&self.free, here, last, before, names.builders.contains(last));
         if !found.is_empty() {
             return agreed(last, &found);
         }
@@ -272,7 +289,25 @@ impl Table {
     pub(crate) fn function(&self, here: &Here<'_>, written: &[String]) -> Option<usize> {
         let full = Self::full(here, written);
         let (last, before) = full.split_last()?;
-        if let [one] = self.free(here, last, before, false).as_slice() { Some(one.id) } else { None }
+        if let [one] = Self::free(&self.free, here, last, before, false).as_slice() { Some(one.id) } else { None }
+    }
+
+    /// The string literal of the one constant that the path `written` names. `imports` are those of each file.
+    pub(crate) fn text(&self, here: Here<'_>, written: &[String], imports: &[Imports]) -> Option<usize> {
+        let (mut here, mut written) = (here, written);
+        for _ in 0..MOST_NAMES {
+            let full = Self::full(&here, written);
+            let (last, before) = full.split_last()?;
+            let found = Self::free(&self.constants, &here, last, before, false);
+            let [one] = found.as_slice() else { return None };
+            match self.given.get(one.id)? {
+                Given::Text(text) => return Some(*text),
+                Given::Name(next) => written = next,
+                Given::Other => return None,
+            }
+            here = Here { file: one.file, module: &one.module, owner: one.owner.as_deref(), imports: imports.get(one.file)? };
+        }
+        None
     }
 
     /// Whether a method of the tree called `name` may be called on an element.
@@ -285,19 +320,19 @@ impl Table {
         agreed(name, &self.methods.get(name).map_or_default(|m| m.iter().collect::<Vec<_>>()))
     }
 
-    /// The functions that `name` after the path `before` may be. With `strict`, only one where the path says: the
+    /// Those of `table` that `name` after the path `before` may be. With `strict`, only one where the path says: the
     /// name is a builder's too, and a function of the same name somewhere else says nothing about it.
-    fn free(&self, here: &Here<'_>, name: &str, before: &[String], strict: bool) -> Vec<&Known> {
-        let all = self.free.get(name).map_or_default(Vec::as_slice);
-        let pick = |keep: &dyn Fn(&Known) -> bool| -> Vec<&Known> {
-            let kept: Vec<&Known> = all.iter().filter(|k| keep(k)).collect();
-            let near: Vec<&Known> = kept.iter().copied().filter(|k| k.module.root == here.module.root).collect();
+    fn free<'t>(table: &'t HashMap<String, Vec<Known>>, here: &Here<'_>, name: &str, before: &[String], strict: bool) -> Vec<&'t Known> {
+        let all = table.get(name).map_or_default(Vec::as_slice);
+        let pick = |keep: &dyn Fn(&Known) -> bool| -> Vec<&'t Known> {
+            let kept: Vec<&'t Known> = all.iter().filter(|k| keep(k)).collect();
+            let near: Vec<&'t Known> = kept.iter().copied().filter(|k| k.module.root == here.module.root).collect();
             if near.is_empty() { kept } else { near }
         };
         let plain = |k: &Known| k.owner.is_none();
         let Some(last) = before.last() else {
             let same = pick(&|k| plain(k) && k.file == here.file && k.module == *here.module);
-            let of_globs = || here.imports.globs.iter().map(|g| self.free(here, name, g, strict)).find(|f| !f.is_empty());
+            let of_globs = || here.imports.globs.iter().map(|g| Self::free(table, here, name, g, strict)).find(|f| !f.is_empty());
             return if same.is_empty() { of_globs().unwrap_or_default() } else { same };
         };
         let exact = match last.as_str() {

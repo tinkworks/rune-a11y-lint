@@ -14,7 +14,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Lit, Member, Pat, Stmt, Token};
 
-use crate::names::{Called, Here, Imports, Known, Module, Names, Table, TestModules, test_only};
+use crate::names::{self, Called, Here, Imports, Known, Module, Names, Table, TestModules, test_only};
 use crate::tree::{
     Arg, ArgKind, Call, Chain, File, Function, Given, Hook, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree, Unread, Within,
 };
@@ -27,8 +27,15 @@ pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], names: &
         found.visit_file(file);
         tests.extend(found.found.into_iter().map(|path| Module { root: module.root.clone(), path }));
     }
-    let mut collector =
-        Collector { names, tree: Tree { files, ..Tree::default() }, table: Table::default(), ids: HashMap::new(), at: At::default() };
+    let mut collector = Collector {
+        names,
+        tree: Tree { files, ..Tree::default() },
+        table: Table::default(),
+        ids: HashMap::new(),
+        texts: Vec::new(),
+        at: At::default(),
+        in_block: false,
+    };
     let contexts = || {
         modules.iter().enumerate().map(|(file, module)| {
             let declared = (1..=module.path.len())
@@ -42,13 +49,13 @@ pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], names: &
         collector.at = at;
         collector.visit_file(file);
     }
-    let Collector { tree, table, ids, .. } = collector;
+    let Collector { tree, table, ids, texts, .. } = collector;
     let mut walker = Walker {
         names,
         table,
         ids,
         tree,
-        imports: Imports::default(),
+        imports: parsed.iter().map(Imports::of).collect(),
         at: At::default(),
         function: None,
         returns: None,
@@ -62,10 +69,10 @@ pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], names: &
         lists: Vec::new(),
         exits: Vec::new(),
         strings: Vec::new(),
+        texts,
     };
     for (file, at) in parsed.iter().zip(contexts()) {
         walker.at = at;
-        walker.imports = Imports::of(file);
         walker.visit_file(file);
     }
     walker.tree
@@ -121,10 +128,69 @@ struct Collector<'a> {
     table: Table,
     /// A function's index by its file and the place of its name.
     ids: HashMap<(usize, usize), usize>,
+    /// The string literals that constants are given.
+    texts: Vec<Text>,
     at: At,
+    /// Whether this is in a function's body: a constant there is known only to the walk of that body.
+    in_block: bool,
+}
+
+/// What a constant's value `e` is.
+enum Held<'e> {
+    Text(&'e syn::LitStr),
+    Name(&'e syn::Path),
+    Other,
+}
+
+fn held(e: &Expr) -> Held<'_> {
+    match e {
+        Expr::Paren(p) => held(&p.expr),
+        Expr::Group(g) => held(&g.expr),
+        Expr::Reference(r) => held(&r.expr),
+        Expr::Lit(syn::ExprLit { lit: Lit::Str(s), .. }) => Held::Text(s),
+        Expr::Path(p) if p.qself.is_none() => Held::Name(&p.path),
+        _ => Held::Other,
+    }
+}
+
+/// The name and the value of a `const`, or of a `static` that can't be given another.
+fn constant(i: &syn::Item) -> Option<(&proc_macro2::Ident, &Expr)> {
+    match i {
+        syn::Item::Const(c) => Some((&c.ident, &c.expr)),
+        syn::Item::Static(s) if matches!(s.mutability, syn::StaticMutability::None) => Some((&s.ident, &s.expr)),
+        _ => None,
+    }
+}
+
+fn written(path: &syn::Path) -> Vec<String> {
+    path.segments.iter().map(|s| s.ident.to_string()).collect()
 }
 
 impl Collector<'_> {
+    fn add_constant(&mut self, name: &proc_macro2::Ident, value: &Expr) {
+        if self.in_block {
+            return;
+        }
+        let given = match held(value) {
+            Held::Text(s) => {
+                self.texts.push(Text { value: s.value(), place: place(self.at.file, s.span(), s.span()), in_macro: None });
+                names::Given::Text(self.texts.len() - 1)
+            }
+            Held::Name(path) => names::Given::Name(written(path)),
+            Held::Other => names::Given::Other,
+        };
+        let known = Known {
+            id: self.table.given.len(),
+            file: self.at.file,
+            module: self.at.module.clone(),
+            owner: self.at.owner.clone(),
+            element: false,
+            on_element: false,
+        };
+        self.table.given.push(given);
+        self.table.constants.entry(name.to_string()).or_default().push(known);
+    }
+
     fn add(&mut self, sig: &syn::Signature, attrs: &[syn::Attribute], end: Span) {
         let id = self.tree.functions.len();
         let returns = self.names.returns(&sig.output);
@@ -164,6 +230,24 @@ impl Collector<'_> {
 }
 
 impl<'ast> Visit<'ast> for Collector<'_> {
+    fn visit_item(&mut self, i: &'ast syn::Item) {
+        if let Some((name, value)) = constant(i) {
+            self.add_constant(name, value);
+        }
+        visit::visit_item(self, i);
+    }
+
+    fn visit_impl_item_const(&mut self, c: &'ast syn::ImplItemConst) {
+        self.add_constant(&c.ident, &c.expr);
+        visit::visit_impl_item_const(self, c);
+    }
+
+    fn visit_block(&mut self, b: &'ast Block) {
+        let before = std::mem::replace(&mut self.in_block, true);
+        visit::visit_block(self, b);
+        self.in_block = before;
+    }
+
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         self.add(&f.sig, &f.attrs, f.block.brace_token.span.close());
         // A function inside a function has no owner.
@@ -215,6 +299,10 @@ struct Value {
     closure: Option<usize>,
     /// The list it is, in [`Walker::lists`], when all its elements become children as they are: see [`Listed`].
     list: Option<usize>,
+    /// The string literals it may be, in [`Walker::texts`], sorted.
+    texts: Vec<usize>,
+    /// Whether it is held by a variable that is changed in place (`s.push_str(..)`): then its text isn't known.
+    in_place: bool,
     origins: Origins,
 }
 
@@ -225,6 +313,10 @@ impl Value {
 
     fn unseen() -> Value {
         Value { element: true, ..Value::default() }
+    }
+
+    fn text(texts: Vec<usize>) -> Value {
+        Value { texts, ..Value::default() }
     }
 
     fn left() -> Value {
@@ -239,6 +331,8 @@ impl Value {
         self.closure = self.closure.filter(|c| other.closure == Some(*c));
         self.origins = both(self.origins, other.origins);
         self.element |= other.element;
+        self.texts = merged(self.texts, other.texts);
+        self.in_place |= other.in_place;
         self.list = self.list.filter(|l| other.list == Some(*l));
         self
     }
@@ -250,21 +344,27 @@ const MOST_ORIGINS: usize = 256;
 /// The chains of `a` and of `b`, each sorted.
 fn both(a: Origins, b: Origins) -> Origins {
     let mut complete = a.complete && b.complete;
-    if a.chains == b.chains {
-        return Origins { chains: a.chains, complete };
-    }
-    let mut chains = Vec::with_capacity(a.chains.len() + b.chains.len());
-    let (mut a, mut b) = (a.chains.into_iter().peekable(), b.chains.into_iter().peekable());
-    while let Some(next) = [a.peek(), b.peek()].into_iter().flatten().min().copied() {
-        a.next_if_eq(&next);
-        b.next_if_eq(&next);
-        chains.push(next);
-    }
+    let mut chains = merged(a.chains, b.chains);
     if chains.len() > MOST_ORIGINS {
         chains.truncate(MOST_ORIGINS);
         complete = false;
     }
     Origins { chains, complete }
+}
+
+/// What is in `a` or in `b`, each sorted.
+fn merged(a: Vec<usize>, b: Vec<usize>) -> Vec<usize> {
+    if a == b || b.is_empty() {
+        return a;
+    }
+    let mut all = Vec::with_capacity(a.len() + b.len());
+    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
+    while let Some(next) = [a.peek(), b.peek()].into_iter().flatten().min().copied() {
+        a.next_if_eq(&next);
+        b.next_if_eq(&next);
+        all.push(next);
+    }
+    all
 }
 
 type Variables = Vec<(String, Value)>;
@@ -309,6 +409,12 @@ fn wraps(path: &syn::Path) -> bool {
         (Some("new"), Some(of)) => matches!(of, "Arc" | "Box" | "Rc"),
         _ => false,
     }
+}
+
+/// Whether `path` is a function that gives its argument's text in another type: `String::from`.
+fn converts(path: &syn::Path) -> bool {
+    let mut last = path.segments.iter().rev().map(|s| s.ident.to_string());
+    last.next().is_some_and(|n| n == "from") && last.next().is_some_and(|of| matches!(of.as_str(), "Arc" | "Box" | "Cow" | "Rc" | "String"))
 }
 
 /// The first token of `e`. Asking `e` for its span would read all of it, again at every level of a value nested in
@@ -465,16 +571,102 @@ impl<'ast> Visit<'ast> for Listed<'_> {
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
-        let mut todo = vec![m.tokens.clone()];
-        while let Some(tokens) = todo.pop() {
-            for t in tokens {
-                match t {
-                    TokenTree::Group(g) => todo.push(g.stream()),
-                    TokenTree::Ident(i) => self.visit_ident(&i),
-                    _ => {}
-                }
+        self.other |= idents(&m.tokens).iter().any(|i| i == self.name);
+    }
+}
+
+/// Whether the code after `let mut name = ..` changes `name` in place, other than by `name = ..`.
+struct InPlace<'a> {
+    name: &'a str,
+    /// Whether what is being read is changed.
+    changing: bool,
+    found: bool,
+}
+
+/// Methods that give the same text as what they are called on.
+const SAME: &[&str] = &["as_ref", "as_str", "clone", "into", "to_owned", "to_string"];
+
+impl InPlace<'_> {
+    fn changes(name: &str, all: &[Stmt]) -> bool {
+        let mut in_place = InPlace { name, changing: false, found: false };
+        for s in all {
+            in_place.visit_stmt(s);
+        }
+        in_place.found
+    }
+
+    fn changing(&mut self, e: &Expr) {
+        let before = std::mem::replace(&mut self.changing, true);
+        self.visit_expr(e);
+        self.changing = before;
+    }
+}
+
+impl<'ast> Visit<'ast> for InPlace<'_> {
+    fn visit_expr_reference(&mut self, r: &'ast syn::ExprReference) {
+        if r.mutability.is_some() { self.changing(&r.expr) } else { self.visit_expr(&r.expr) }
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        let reads = |n: &str| SAME.contains(&n) || matches!(n, "is_empty" | "len");
+        if name_of(&m.receiver).is_some() && !reads(&m.method.to_string()) {
+            self.changing(&m.receiver);
+        } else {
+            self.visit_expr(&m.receiver);
+        }
+        m.args.iter().for_each(|a| self.visit_expr(a));
+    }
+
+    fn visit_expr_binary(&mut self, b: &'ast syn::ExprBinary) {
+        if matches!(b.op, syn::BinOp::AddAssign(_)) {
+            self.changing(&b.left);
+        } else {
+            self.visit_expr(&b.left);
+        }
+        self.visit_expr(&b.right);
+    }
+
+    fn visit_expr_assign(&mut self, a: &'ast syn::ExprAssign) {
+        // `name = ..` is followed, `(name, _) = ..` isn't.
+        if name_of(&a.left).is_none() {
+            self.changing(&a.left);
+        }
+        self.visit_expr(&a.right);
+    }
+
+    fn visit_ident(&mut self, i: &'ast proc_macro2::Ident) {
+        self.found |= self.changing && i == self.name;
+    }
+
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        // `write!(name, ..)` changes it. `format!` and `vec!` only read.
+        let reads = m.path.is_ident("format") || m.path.is_ident("vec");
+        self.found |= !reads && idents(&m.tokens).iter().any(|i| i == self.name);
+    }
+}
+
+/// Every name in `tokens`, at any depth.
+fn idents(tokens: &TokenStream) -> Vec<proc_macro2::Ident> {
+    let mut found = Vec::new();
+    let mut todo = vec![tokens.clone()];
+    while let Some(tokens) = todo.pop() {
+        for t in tokens {
+            match t {
+                TokenTree::Group(g) => todo.push(g.stream()),
+                TokenTree::Ident(i) => found.push(i),
+                _ => {}
             }
         }
+    }
+    found
+}
+
+/// The name of `let mut name`.
+fn mut_name(pat: &Pat) -> Option<String> {
+    match pat {
+        Pat::Ident(i) if i.mutability.is_some() => pat_name(pat),
+        Pat::Type(t) => mut_name(&t.pat),
+        _ => None,
     }
 }
 
@@ -556,7 +748,8 @@ struct Walker<'a> {
     table: Table,
     ids: HashMap<(usize, usize), usize>,
     tree: Tree,
-    imports: Imports,
+    /// What each file imports.
+    imports: Vec<Imports>,
     at: At,
     function: Option<usize>,
     /// What the function gives back so far, when that is an element.
@@ -579,6 +772,8 @@ struct Walker<'a> {
     exits: Vec<Exit>,
     /// The string literals of each argument being read, the innermost last.
     strings: Vec<Vec<Text>>,
+    /// The string literals that a constant or a variable may hold.
+    texts: Vec<Text>,
 }
 
 impl Walker<'_> {
@@ -716,6 +911,15 @@ impl Walker<'_> {
     fn statements(&mut self, all: &[Stmt]) -> Value {
         let kept = std::mem::take(&mut self.kept);
         let mut last = Value::default();
+        // A constant is in sight in the whole block.
+        for (name, value) in all.iter().filter_map(|s| if let Stmt::Item(i) = s { constant(i) } else { None }) {
+            let texts = match held(value) {
+                Held::Text(s) => vec![self.keep_text(s)],
+                Held::Name(path) => self.texts_named(path),
+                Held::Other => Vec::new(),
+            };
+            self.variables.push((name.to_string(), Value::text(texts)));
+        }
         for (i, s) in all.iter().enumerate() {
             self.kept = kept && i + 1 == all.len() && !matches!(s, Stmt::Item(_) | Stmt::Local(_));
             last = match s {
@@ -729,7 +933,8 @@ impl Walker<'_> {
                 }
                 Stmt::Local(l) => {
                     let mut v = Value::default();
-                    let listed = pat_name(&l.pat).is_some_and(|n| Listed::only(&n, all.get(i + 1..).unwrap_or_default()));
+                    let after = all.get(i + 1..).unwrap_or_default();
+                    let listed = pat_name(&l.pat).is_some_and(|n| Listed::only(&n, after));
                     if let Some(init) = &l.init {
                         self.kept = listed;
                         let first = self.tree.chains.len();
@@ -748,6 +953,10 @@ impl Walker<'_> {
                             self.variables = before;
                         }
                     }
+                    v.in_place = mut_name(&l.pat).is_some_and(|n| InPlace::changes(&n, after));
+                    if v.in_place {
+                        v.texts.clear();
+                    }
                     self.bind(&l.pat, v);
                     Value::default()
                 }
@@ -765,7 +974,15 @@ impl Walker<'_> {
         match e {
             Expr::MethodCall(_) => self.methods(e, kept),
             Expr::Call(c) => self.call(c, kept),
-            Expr::Path(p) => self.path(&p.path),
+            Expr::Path(p) => {
+                let v = self.path(&p.path);
+                // `<Save as Named>::NAME` says more than its path.
+                if p.qself.is_some() { Value { texts: Vec::new(), ..v } } else { v }
+            }
+            Expr::Lit(syn::ExprLit { lit: Lit::Str(s), .. }) => {
+                self.visit_lit_str(s);
+                Value::text(vec![self.keep_text(s)])
+            }
             Expr::Paren(p) => self.keep(&p.expr, kept),
             Expr::Group(g) => self.keep(&g.expr, kept),
             Expr::Reference(r) => self.keep(&r.expr, kept),
@@ -834,20 +1051,7 @@ impl Walker<'_> {
                 self.exit(c.label.as_ref(), None);
                 Value::left()
             }
-            Expr::Assign(a) => {
-                let v = self.expr(&a.right);
-                if let Expr::Field(f) = &*a.left {
-                    self.hook(None, &f.member, &a.right);
-                }
-                let held = name_of(&a.left).and_then(|n| self.variables.iter_mut().rev().find(|(m, _)| *m == n));
-                if let Some((_, held)) = held {
-                    *held = v;
-                } else {
-                    self.hand_on(&v);
-                    self.visit_expr(&a.left);
-                }
-                Value::default()
-            }
+            Expr::Assign(a) => self.assign(a),
             Expr::Macro(m) => self.mac(&m.mac, kept),
             _ => {
                 // Each part comes back through `visit_expr`.
@@ -855,6 +1059,26 @@ impl Walker<'_> {
                 Value::default()
             }
         }
+    }
+
+    fn assign(&mut self, a: &syn::ExprAssign) -> Value {
+        let v = self.expr(&a.right);
+        if let Expr::Field(f) = &*a.left {
+            self.hook(None, &f.member, &a.right);
+        }
+        let held = name_of(&a.left).and_then(|n| self.variables.iter_mut().rev().find(|(m, _)| *m == n));
+        if let Some((_, held)) = held {
+            let in_place = held.in_place;
+            *held = v;
+            held.in_place = in_place;
+            if in_place {
+                held.texts.clear();
+            }
+        } else {
+            self.hand_on(&v);
+            self.visit_expr(&a.left);
+        }
+        Value::default()
     }
 
     fn labeled(&mut self, b: &syn::ExprBlock) -> Value {
@@ -880,7 +1104,26 @@ impl Walker<'_> {
         {
             f.passed = true;
         }
-        Value::default()
+        Value::text(self.texts_named(path))
+    }
+
+    /// The string literals that the variable or constant `path` may hold.
+    fn texts_named(&self, path: &syn::Path) -> Vec<usize> {
+        if let Some(v) = path.get_ident().and_then(|i| self.variable(&i.to_string())) {
+            return v.texts.clone();
+        }
+        let here = self.here();
+        here.and_then(|h| self.table.text(h, &written(path), &self.imports)).into_iter().collect()
+    }
+
+    fn string(&self, s: &syn::LitStr) -> Text {
+        Text { value: s.value(), place: self.place(s.span(), s.span()), in_macro: self.in_macro.clone() }
+    }
+
+    /// Notes `s` as what a constant or a variable may hold.
+    fn keep_text(&mut self, s: &syn::LitStr) -> usize {
+        self.texts.push(self.string(s));
+        self.texts.len() - 1
     }
 
     fn if_else(&mut self, i: &syn::ExprIf, kept: bool) -> Value {
@@ -941,7 +1184,10 @@ impl Walker<'_> {
         changed.visit_block(body);
         for (name, v) in &mut self.variables {
             // The time before may have left something else in it.
-            v.origins.complete &= !changed.0.contains(name);
+            if changed.0.contains(name) {
+                v.origins.complete = false;
+                v.texts.clear();
+            }
         }
         self.enter_exit(label, true);
         let v = self.inside(Within::Loop { over }, |w| {
@@ -1046,7 +1292,7 @@ impl Walker<'_> {
             Expr::Path(p) => {
                 let written: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
                 let held = p.path.get_ident().and_then(|i| self.variable(&i.to_string()));
-                let known = held.map_or_else(|| self.table.function(&self.here(), &written), |v| v.closure);
+                let known = held.map_or_else(|| self.table.function(&self.here()?, &written), |v| v.closure);
                 (if known.is_some() { Given::Function } else { Given::OutOfSight }, known)
             }
             Expr::Lit(_) | Expr::Struct(_) | Expr::Array(_) | Expr::Repeat(_) | Expr::Tuple(_) | Expr::Range(_) => {
@@ -1080,15 +1326,24 @@ impl Walker<'_> {
         let given_to = self.given_to.replace(name);
         let names = self.variables.len();
         let kept = kept && m.path.is_ident("vec");
+        let format = m.path.is_ident("format");
+        let mut texts = Vec::new();
         for s in &statements {
             self.kept = kept;
-            let v = self.statements(std::slice::from_ref(s));
+            let v = match s {
+                // `format!("{name}", name = x)` changes no variable called `name`.
+                Stmt::Expr(Expr::Assign(a), None) if name_of(&a.left).is_some() => self.expr(&a.right),
+                _ => self.statements(std::slice::from_ref(s)),
+            };
             self.put(&v, kept);
+            if format {
+                texts = merged(texts, v.texts);
+            }
         }
         self.variables.truncate(names);
         self.given_to = given_to;
         self.in_macro = before;
-        Value::default()
+        Value::text(texts)
     }
 
     fn unread(&mut self, name: &str, at: Span, tokens: &TokenStream) {
@@ -1111,8 +1366,9 @@ impl Walker<'_> {
         self.tree.unread.push(Unread { place, name: name.to_string(), builds });
     }
 
-    fn here(&self) -> Here<'_> {
-        Here { file: self.at.file, module: &self.at.module, owner: self.at.owner.as_deref(), imports: &self.imports }
+    fn here(&self) -> Option<Here<'_>> {
+        let imports = self.imports.get(self.at.file)?;
+        Some(Here { file: self.at.file, module: &self.at.module, owner: self.at.owner.as_deref(), imports })
     }
 
     fn called(&self, path: &syn::Path) -> Called {
@@ -1123,7 +1379,7 @@ impl Walker<'_> {
             let element = v.closure.filter(|f| self.tree.functions.get(*f).is_some_and(|f| f.returns == Returns::Element));
             return element.map_or(Called::Other, |f| Called::Function(one.clone(), Some(f)));
         }
-        self.table.call(self.names, &self.here(), &written)
+        self.here().map_or(Called::Other, |here| self.table.call(self.names, &here, &written))
     }
 
     fn call(&mut self, c: &syn::ExprCall, kept: bool) -> Value {
@@ -1137,8 +1393,9 @@ impl Walker<'_> {
             Called::Builder(name) => Start::Builder { name, args: Vec::new() },
             Called::Function(name, function) => Start::Function { name, function, args: Vec::new() },
             Called::Other => {
-                self.plain_args(&c.args, p.path.segments.last().map(|s| s.ident.to_string()), kept && wraps(&p.path));
-                return Value::default();
+                let wraps = wraps(&p.path);
+                let texts = self.plain_args(&c.args, p.path.segments.last().map(|s| s.ident.to_string()), kept && wraps);
+                return if wraps || converts(&p.path) { Value::text(texts) } else { Value::default() };
             }
         };
         let id = self.begin(p.path.span(), start);
@@ -1147,15 +1404,18 @@ impl Walker<'_> {
         Value::chain(id)
     }
 
-    /// The arguments of something that makes no element.
-    fn plain_args(&mut self, args: &Punctuated<Expr, Token![,]>, given_to: Option<String>, kept: bool) {
+    /// The arguments of something that makes no element. Gives the string literals they may be.
+    fn plain_args(&mut self, args: &Punctuated<Expr, Token![,]>, given_to: Option<String>, kept: bool) -> Vec<usize> {
         let before = self.given_to.take();
+        let mut texts = Vec::new();
         for a in args {
             self.given_to.clone_from(&given_to);
             let v = self.keep(a, kept);
             self.put(&v, kept);
+            texts = merged(texts, v.texts);
         }
         self.given_to = before;
+        texts
     }
 
     fn begin(&mut self, at: Span, start: Start) -> usize {
@@ -1256,6 +1516,7 @@ impl Walker<'_> {
         }
         let list = name_of(root).and_then(|n| self.variable(&n)).and_then(|v| v.list);
         let mut id = None;
+        let mut texts = v.texts;
         for (i, (m, name)) in calls.into_iter().zip(&names).enumerate() {
             if let Some(id) = id {
                 self.step(id, m);
@@ -1270,13 +1531,18 @@ impl Walker<'_> {
                 let gives = kept && i + 1 >= end && GIVE.contains(&name.as_str());
                 let fills = list.is_some() && i == 0 && FILL.contains(&name.as_str());
                 let first = self.tree.chains.len();
-                self.plain_args(&m.args, Some(name.clone()), gives || fills);
+                let args = self.plain_args(&m.args, Some(name.clone()), gives || fills);
+                texts = match name.as_str() {
+                    "unwrap_or" => merged(texts, args),
+                    same if SAME.contains(&same) => texts,
+                    _ => Vec::new(),
+                };
                 if fills {
                     self.fill(list, first);
                 }
             }
         }
-        id.map_or_default(Value::chain)
+        id.map_or_else(|| Value::text(texts), Value::chain)
     }
 
     /// The calls on something that can't be seen. With a call that only an element has (`strong`) it is taken for one.
@@ -1328,6 +1594,12 @@ impl Walker<'_> {
                     c.parent = Some(parent);
                 }
             }
+            let kind = self.kind(e);
+            let mut named = Vec::new();
+            if let ArgKind::Name(_) = kind {
+                named.extend(v.texts.iter().filter_map(|&t| self.texts.get(t)).cloned());
+                named.sort_by_key(|t| (t.place.file, t.place.bytes.start));
+            }
             let mut elements = v.origins.chains;
             let inside = self.tree.chains.iter().enumerate().skip(first);
             let inside: Vec<usize> = inside
@@ -1336,7 +1608,7 @@ impl Walker<'_> {
                 .collect();
             elements.extend(inside);
             let end = comma.map_or(at.end, |c| c.span);
-            out.push(Arg { place: self.arg_place(e, from, end), kind: self.kind(e), strings, elements });
+            out.push(Arg { place: self.arg_place(e, from, end), kind, strings, named, elements });
             from = end;
         }
         self.in_macro = in_macro;
@@ -1472,7 +1744,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_lit_str(&mut self, s: &'ast syn::LitStr) {
-        let text = Text { value: s.value(), place: self.place(s.span(), s.span()), in_macro: self.in_macro.clone() };
+        let text = self.string(s);
         if let Some(strings) = self.strings.last_mut() {
             strings.push(text);
         }
