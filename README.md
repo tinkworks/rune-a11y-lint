@@ -40,7 +40,7 @@ that isn't a literal: there it says nothing.
 How much it misses: `cargo run --release --example stripped -- ROOT` takes every name, text and icon out of an app, in
 memory, and asks which controls `unnamed-control` then finds.
 
-| App | Controls | Found without names | Findings as it is |
+| App | Controls | Found without names | `unnamed-control` findings as it is |
 | --- | --- | --- | --- |
 | mek's app, `275f095` | 81 | 70 | 0 |
 | Rune's `examples`, `85ff08c` | 217 | 202 | 6 |

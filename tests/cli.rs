@@ -106,7 +106,9 @@ fn a_control_without_a_name_is_found() {
 
 #[test]
 fn a_control_with_a_name_or_out_of_sight_is_not() {
-    assert_eq!(of_rule(&run(&["named"]).1, "unnamed-control"), "");
+    let (code, out, err) = run(&["named"]);
+    assert_ne!(code, Some(2), "it was checked: {err}");
+    assert_eq!(of_rule(&out, "unnamed-control"), "");
 }
 
 /// Controls of `tests/fixtures/controls` that aren't found without their names, and why.
@@ -122,7 +124,9 @@ const MISSED: &[(&str, &str)] = &[
 /// A rule that is silent everywhere passes every other test of named controls.
 #[test]
 fn a_control_is_found_once_its_name_is_gone() {
-    assert_eq!(of_rule(&run(&["controls"]).1, "unnamed-control"), "", "each has a name");
+    let (code, out, err) = run(&["controls"]);
+    assert_ne!(code, Some(2), "it was checked: {err}");
+    assert_eq!(of_rule(&out, "unnamed-control"), "", "each has a name");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/controls");
     let answer = stripped::check(&read(&root, &Names::default()).expect("the fixture parses"));
     let mut missed: Vec<&str> = answer.missed.iter().map(|m| m.key.as_deref().unwrap_or("no key")).collect();

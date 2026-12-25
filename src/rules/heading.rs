@@ -11,7 +11,7 @@ const HEADINGS: &[&str] = &["heading", "section-header"];
 impl Rules<'_> {
     pub(super) fn heading(&self, id: usize) -> Option<Finding> {
         let heading = matches!(self.role(id), Role::Is(role) if HEADINGS.contains(&role));
-        if !heading || self.whole(id)?.has(&["level"]) || self.in_hidden(id) {
+        if !heading || self.whole(id)?.has(&["level"]) || self.hidden(id) {
             return None;
         }
         self.finding(id, RULE, "1.3.1", "this heading has no level: give it `.level(1)` to `.level(6)`".into())

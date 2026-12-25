@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use crate::tree::{Arg, ArgKind, Call, Has, Place, Start, Tree};
+use crate::tree::{Arg, ArgKind, Call, Found, Has, Place, Start, Tree};
 
 mod decoration;
 mod focus;
@@ -183,9 +183,20 @@ impl<'t> Rules<'t> {
         Some(whole)
     }
 
+    /// [`Tree::find`], but `Unknown` when only some way through the code goes on to call `method`:
+    /// `if on { b = b.focusable(true) }`. The chain that does so is judged by itself.
+    fn settled(&self, id: usize, method: &str) -> Found<'t> {
+        let mut found = self.tree.find(id, method);
+        let later = self.gone_on_with(id).into_iter().skip(1).filter_map(|c| self.tree.chains.get(c));
+        if later.flat_map(|c| &c.calls).any(|c| c.name == method) {
+            found.has = Has::Unknown;
+        }
+        found
+    }
+
     /// The role that the element of `id` is given.
     fn role(&self, id: usize) -> Role<'t> {
-        let role = self.tree.find(id, "role");
+        let role = self.settled(id, "role");
         let given = |c: &&'t Call| match c.args.first().map(|a| &a.kind) {
             Some(ArgKind::Text(role)) => Some(role.as_str()),
             _ => None,
@@ -198,15 +209,28 @@ impl<'t> Rules<'t> {
     }
 
     /// Whether nobody hears of the element of `id` by itself: it is hidden, or something around it is hidden or is a
-    /// control, whose content Rune reads as one thing. What is around a call to the function that returns it counts too.
+    /// control, whose content Rune reads as one thing.
     fn swallowed(&self, id: usize) -> bool {
+        self.within(id, |c| c.name.contains("hidden") || makes_control(c)) || self.hidden(id)
+    }
+
+    /// Whether the element of `id` or something around it is hidden. Unlike [`Rules::in_hidden`] it looks at the callers
+    /// of the functions around it too.
+    fn hidden(&self, id: usize) -> bool {
+        let hides = |c: &Call| c.name.contains("hidden");
+        self.whole(id).is_some_and(|w| w.calls.iter().any(|c| hides(c))) || self.within(id, hides)
+    }
+
+    /// Whether something around the element of `id` has a call that `is` accepts. What is around a call to the function
+    /// that returns it counts too.
+    fn within(&self, id: usize, is: impl Fn(&Call) -> bool) -> bool {
         let own: HashSet<usize> = self.gone_on_with(id).into_iter().collect();
         let mut todo: Vec<usize> = own.iter().copied().collect();
         let mut seen = own.clone();
         while let Some(id) = todo.pop() {
             let history = self.tree.history(id).chains;
             let mut calls = history.iter().filter_map(|&c| self.tree.chains.get(c)).flat_map(|c| &c.calls);
-            if calls.any(|c| c.name.contains("hidden") || (!own.contains(&id) && makes_control(c))) {
+            if !own.contains(&id) && calls.any(&is) {
                 return true;
             }
             let up = [&self.next, &self.around, &self.callers].into_iter().filter_map(|m| m.get(id)).flatten();

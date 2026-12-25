@@ -9,7 +9,12 @@ fn inside() -> El {
 }
 
 fn view(s: &State) -> El {
+    let mut drawn = chart();
+    if s.plain {
+        drawn = drawn.role("none");
+    }
     col()
+        .child(drawn)
         .child(el().role("img").label("A mountain"))
         .child(chart().label("Builds a day"))
         .child(chart().a11y_hidden())

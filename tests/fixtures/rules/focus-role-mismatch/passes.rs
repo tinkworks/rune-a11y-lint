@@ -9,8 +9,24 @@ impl Reached for El {
     }
 }
 
+// Its caller hides it.
+fn unheard() -> El {
+    row().child(el().role("status").focusable(true))
+}
+
 fn view(s: &State, given: El) -> El {
+    let mut reached = el().role("switch").label("On");
+    if s.on {
+        reached = reached.focusable(true);
+    }
+    let mut made = row().focusable(true).child(text("Go"));
+    if s.on {
+        made = made.role("button");
+    }
     col()
+        .child(reached)
+        .child(made)
+        .child(unheard().a11y_hidden())
         .child(el().role("checkbox").label("Agree").focusable(true))
         // Rune's audit lets a press reach a button and a link.
         .child(el().role("button").label("Save").on_press(go))

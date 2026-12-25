@@ -4,8 +4,13 @@ fn dot(key: &str, c: Color) -> El {
     el().key(key).size(8.0, 8.0).radius(4.0).fill(c)
 }
 
+fn unheard(p: &Pal) -> El {
+    row().child(dot("twice", p.good))
+}
+
 fn view(p: &Pal) -> El {
     col()
+        .child(unheard(p).a11y_hidden())
         .child(dot("state", p.good).a11y_hidden())
         // It says something.
         .child(dot("named", p.good).label("Passed"))

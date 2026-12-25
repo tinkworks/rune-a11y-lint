@@ -60,10 +60,10 @@ impl Rules<'_> {
         let role = self.role(id);
         let plain = whole.builders.iter().all(|b| SILENT.contains(b) || TEXTS.contains(b));
         // Something disabled takes no focus; a caret, a link in a text and delegated actions bring their own.
-        if !plain || whole.has(&["a11y_action", "a11y_focused", "caret", "disabled", "inert", "link"]) || self.in_hidden(id) {
+        if !plain || whole.has(&["a11y_action", "a11y_focused", "caret", "disabled", "inert", "link"]) || self.hidden(id) {
             return None;
         }
-        let focusable = self.tree.find(id, "focusable");
+        let focusable = self.settled(id, "focusable");
         let given = |on: bool| focusable.calls.iter().all(|c| c.args.first().is_some_and(|a| a.kind == ArgKind::Bool(on)));
         let message = match (focusable.has, role) {
             (Has::Always, Role::Is(role)) if given(true) && NOT_FOCUSED.contains(&role) => {
