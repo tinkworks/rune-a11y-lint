@@ -2,7 +2,7 @@
 
 Finds accessibility mistakes in [Rune](https://github.com/anomalyco/rune) views from their source, without building the app.
 
-**Status:** the reader and the first of the rules, `unnamed-control`. The plan is tinkworks/mek#471.
+**Status:** the reader and the rules. The plan is tinkworks/mek#471.
 
 ## Use
 
@@ -17,15 +17,28 @@ is only compiled for tests isn't checked.
 | Rule | Finds | WCAG |
 | --- | --- | --- |
 | `unnamed-control` | a control (by its role, or because it is pressed) with no label and no text inside it, or only a blank one (after trimming); a function with several ways out is judged on each | 4.1.2 |
+| `focus-role-mismatch` | a control that can't take focus | 2.1.1 |
+| | something that takes focus, but has no role or one that isn't a control's | 4.1.2 |
+| `unnamed-image` | an image, a canvas or an icon with a key, with no label | 1.1.1 |
+| `heading-without-level` | a heading with no `.level()` | 1.3.1 |
+| `decoration-not-hidden` | a box with a key that only paints: the key puts it in the accessibility tree | 1.1.1 |
+| `missing-glyph` | a private-use character in a text, in an app that names no font of its own | 1.1.1 |
+
+The first three are rules of Rune's `Runtime::a11y_audit`, under its names (`A11yAuditRule`). The audit has none for the
+other three.
+
+`focus-role-mismatch` leaves out what the audit does: a button or link that is pressed, and an option, tab, menu item or
+tree item, whose list may take focus. It also says nothing about a `textbox`, `searchbox` or `combobox`, which may be a box
+around the field. `missing-glyph` knows only private-use characters: any other may come from a font of the system.
 
 A place that is right on purpose carries `// a11y-ok(<rule>): <why>` on its first line or in the comment right above it.
-Without a reason it stays a finding.
+Without a reason it is a finding, also where nothing is wrong.
 
 A rule reports only what it sees whole. A label that depends on a condition, a child that comes in as a parameter, a role
 that isn't a literal: there it says nothing.
 
 How much it misses: `cargo run --release --example stripped -- ROOT` takes every name, text and icon out of an app, in
-memory, and asks which controls the rule then finds.
+memory, and asks which controls `unnamed-control` then finds.
 
 | App | Controls | Found without names | Findings as it is |
 | --- | --- | --- | --- |
@@ -40,17 +53,12 @@ name them, or hold an element that came in as a parameter. Measured 2026-12-21 o
 
 A full accessibility check of a Rune app builds it, draws each scene and reads the AccessKit tree, so its answer
 comes late. Many mistakes can be seen in the source, in the views' builder chains (`.key()`, `.role()`, `.label()`,
-`.focusable()`, `.a11y_hidden()`). Still to come:
-
-- a control that can't take focus, and something that takes focus but isn't a control;
-- a keyed decoration that isn't hidden from assistive technology;
-- a heading without a level;
-- an image without a name;
-- a glyph from a font that doesn't have it.
+`.focusable()`, `.a11y_hidden()`).
 
 It won't replace the check of the rendered app, Rune's own `Runtime::a11y_audit`. It is meant to find most of those
-mistakes before a merge, under the same rule names. It is not Rune's `rune-a11y` crate, which is the accessibility tree
-itself. Whether this check belongs in Rune instead is asked in anomalyco/rune#10720 and anomalyco/rune#10721.
+mistakes before a merge, under the same rule names where the audit has the rule. It is not Rune's `rune-a11y` crate,
+which is the accessibility tree itself. Whether this check belongs in Rune instead is asked in anomalyco/rune#10720 and
+anomalyco/rune#10721.
 
 ## The reader
 
