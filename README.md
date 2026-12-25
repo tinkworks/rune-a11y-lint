@@ -49,6 +49,36 @@ memory, and asks which controls `unnamed-control` then finds.
 A control here is a `.role()` with a control's role, or an `.on_press()`. The others are handed to a function that may
 name them, or hold an element that came in as a parameter. Measured 2026-12-21 on an Apple M3 Max.
 
+## The scoreboard
+
+Rune's `Runtime::a11y_audit` is the judge: a finding here that it doesn't have is a false positive, or a place that no
+scene draws. `scripts/scoreboard.sh MEK_SHA RUNE_SHA` runs both on mek's app at one commit, drawn by Rune at the other,
+and exits with 1 if the audit lacks a finding of a rule that both have. It draws each surface at four sizes, then the
+sheets, the palette, the panes and the welcome.
+
+| Rule | Source findings | Also in the audit | Places in the audit | Found from source |
+| --- | --- | --- | --- | --- |
+| `focus-role-mismatch` | 4 | 4 | 13 | 31% |
+| `unnamed-control` | 0 | 0 | 2 | 0% |
+| `unnamed-image` | 1 | 1 | 1 | 100% |
+| Together | 5 | 5 | 16 | 31% |
+
+The audit has every finding. The source check finds 31% of the places that the audit reports by these three rules, and 9%
+(5 of 56) of all it reports: `label-in-name-mismatch` and `small-target` have no rule here. Of the 11 places it doesn't see,
+8 are options that can't take focus, which `focus-role-mismatch` leaves out on purpose, 2 are text fields without a label and 1 is
+an element handed on out of sight. The 5 findings by the rules that the audit doesn't have aren't in the table. The
+script lists every place.
+
+A place is where an element is written, however often it is drawn. The audit doesn't say where that is, so the script
+draws a copy of the app in which each element carries its place. It draws the app without them too, and gives no answer
+(exit code 2) if the audit then says anything else.
+
+Measured 2026-12-24 on a 4-core x86-64 Linux cloud VM, mek at `80cf35d`, Rune at `85ff08c`:
+
+```bash
+scripts/scoreboard.sh 80cf35df79e8d1ed6a8a7be02aef78249b5cc201 85ff08c8e227c109537c6e6c2aa177ff53583ddd
+```
+
 ## What it will answer
 
 A full accessibility check of a Rune app builds it, draws each scene and reads the AccessKit tree, so its answer
