@@ -14,11 +14,12 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Lit, Member, Pat, Stmt, Token};
 
-use crate::names::{self, Called, Here, Imports, Known, Module, Names, Table, TestModules, test_only};
+use crate::names::{self, Called, Here, Imports, Known, Module, Names, Table, TestModules, test_only, written};
 use crate::tree::{
     Arg, ArgKind, Based, Call, Chain, File, Function, Given, Hook, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree, Unread,
     UnseenCall, Within,
 };
+use crate::types::{Around, Types};
 
 fn module(root: &Path, file: &File) -> Module {
     Module::of(file.path.strip_prefix(root).unwrap_or(&file.path))
@@ -42,7 +43,7 @@ pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], tests: &
     let mut collector = Collector {
         names,
         tree: Tree { files, ..Tree::default() },
-        table: Table::default(),
+        table: Table { types: Types::of(parsed, &modules, names), ..Table::default() },
         ids: HashMap::new(),
         texts: Vec::new(),
         at: At::default(),
@@ -54,7 +55,7 @@ pub(crate) fn walk(root: &Path, files: Vec<File>, parsed: &[syn::File], tests: &
                 .any(|n| tests.contains(&Module { root: module.root.clone(), path: module.path.get(..n).unwrap_or_default().to_vec() }));
             // `tests.rs`, or anything under a `tests` directory.
             let by_name = module.path.iter().any(|p| p == "tests");
-            At { file, module: module.clone(), owner: None, open: false, test: declared || by_name }
+            At { file, module: module.clone(), owner: None, open: false, element: false, test: declared || by_name }
         })
     };
     for (file, at) in parsed.iter().zip(contexts()) {
@@ -100,10 +101,16 @@ struct At {
     owner: Option<String>,
     /// Whether the owner is a trait, or any type: `impl<T: Into<El>> Named for T`.
     open: bool,
+    /// Whether the owner is the element's type, by any of its names.
+    element: bool,
     test: bool,
 }
 
 impl At {
+    fn around<'a>(&'a self, table: &'a Table) -> Around<'a> {
+        Around { types: &table.types, file: self.file, module: &self.module }
+    }
+
     /// Enters `m`, and gives back where it was.
     fn enter_module(&mut self, m: &syn::ItemMod) -> At {
         let before = self.clone();
@@ -116,6 +123,7 @@ impl At {
         let before = self.clone();
         self.owner = owner;
         self.open = false;
+        self.element = false;
         self.test |= test_only(attrs);
         before
     }
@@ -176,10 +184,6 @@ fn constant(i: &syn::Item) -> Option<(&proc_macro2::Ident, &Expr)> {
     }
 }
 
-fn written(path: &syn::Path) -> Vec<String> {
-    path.segments.iter().map(|s| s.ident.to_string()).collect()
-}
-
 impl Collector<'_> {
     fn add_constant(&mut self, name: &proc_macro2::Ident, value: &Expr) {
         if self.in_block {
@@ -207,7 +211,8 @@ impl Collector<'_> {
 
     fn add(&mut self, sig: &syn::Signature, attrs: &[syn::Attribute], end: Span) {
         let id = self.tree.functions.len();
-        let returns = self.names.returns(&sig.output);
+        let around = self.at.around(&self.table);
+        let returns = self.names.returns(around, &sig.output);
         let method = sig.receiver().is_some();
         let place = place(self.at.file, sig.fn_token.span, end);
         let written = |s: Span| self.tree.files.get(place.file).and_then(|f| f.text.get(s.byte_range())).unwrap_or("").to_string();
@@ -225,7 +230,7 @@ impl Collector<'_> {
             test: self.at.test || test_only(attrs),
             origins: Origins::default(),
             callers: 0,
-            on_element: self.names.on_element(self.at.owner.as_deref(), self.at.open, sig),
+            on_element: self.names.on_element(around, self.at.owner.as_deref(), self.at.element, self.at.open, sig),
             passed: false,
         };
         let known = Known {
@@ -290,6 +295,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         let before = self.at.enter_owner(type_name(&i.self_ty), &i.attrs);
         self.at.open = i.generics.type_params().any(|p| Some(p.ident.to_string()) == self.at.owner);
+        self.at.element = !self.at.open && self.names.is_element(self.at.around(&self.table), &i.self_ty);
         visit::visit_item_impl(self, i);
         self.at = before;
     }
@@ -909,7 +915,7 @@ impl Walker<'_> {
                 self.variables.push((i.ident.to_string(), v));
             }
             Pat::Type(t) => {
-                let v = if !v.element && self.names.is_element(&t.ty) { Value::unseen() } else { v };
+                let v = if !v.element && self.names.is_element(self.at.around(&self.table), &t.ty) { Value::unseen() } else { v };
                 self.bind(&t.pat, v, after);
             }
             _ => {
@@ -1773,13 +1779,13 @@ impl Walker<'_> {
 
     fn body(&mut self, sig: &syn::Signature, body: &Block) {
         let id = self.ids.get(&(self.at.file, sig.ident.span().byte_range().start)).copied();
-        let outer = self.enter(id, self.names.returns(&sig.output) == Returns::Element);
+        let outer = self.enter(id, self.names.returns(self.at.around(&self.table), &sig.output) == Returns::Element);
         // Of what is around it, a function sees the constants only.
         let constants = self.variables.iter().filter(|(_, v)| v.constant).cloned().collect();
         let variables = std::mem::replace(&mut self.variables, constants);
         for input in &sig.inputs {
             if let syn::FnArg::Typed(t) = input {
-                let v = if self.names.is_element(&t.ty) { Value::unseen() } else { Value::default() };
+                let v = if self.names.is_element(self.at.around(&self.table), &t.ty) { Value::unseen() } else { Value::default() };
                 self.bind(&t.pat, v, Some(&body.stmts));
             }
         }

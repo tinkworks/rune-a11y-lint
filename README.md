@@ -172,7 +172,8 @@ the files it is given:
 - **unread** macros: those whose arguments aren't Rust expressions. The command prints how many there are.
 
 It knows names, not types: a builder is a function of Rune's by its name and import, a helper is a function of the tree
-that returns `El`. It parses with `syn`, and no type of `syn` is in the interface. A file that doesn't parse is an error
+that returns `El`, also by another name that its crate gives the type (`type Ui = El;`, `use rune::El as Ui;`) outside a
+function's body. It parses with `syn`, and no type of `syn` is in the interface. A file that doesn't parse is an error
 that names it, and so is code nested more than 2,000 levels deep, which would overflow the parser's stack.
 
 On mek's app (38 files, 15,865 lines, mek at `275f095`) it lists 1,584 chains; 8 begin out of sight, and 1 macro definition
