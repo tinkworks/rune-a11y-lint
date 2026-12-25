@@ -1,11 +1,18 @@
-//! The accessibility rules, on the chains of a [`Tree`]. Each has the name of Rune's rule (`A11yAuditRule`), so a
-//! finding reads the same before a merge and in the audit of the drawn app.
+//! The accessibility rules, on the chains of a [`Tree`]. Where Rune's audit has the rule (`A11yAuditRule`) it has the
+//! same name here, so a finding reads the same before a merge and in the audit of the drawn app. Three have none there:
+//! `heading-without-level`, `decoration-not-hidden` and `missing-glyph`.
 //!
 //! A rule reports only what it can see whole. Where a part of an element is out of sight it says nothing.
 
 use std::collections::HashSet;
 
-use crate::tree::{Arg, ArgKind, Call, Chain, Has, Place, Start, Tree};
+use crate::tree::{Arg, ArgKind, Call, Found, Has, Place, Start, Tree};
+
+mod decoration;
+mod focus;
+mod glyph;
+mod heading;
+mod image;
 
 /// One mistake.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +26,16 @@ pub struct Finding {
 }
 
 const UNNAMED_CONTROL: &str = "unnamed-control";
+
+/// Every rule, with the WCAG criterion of most of its findings.
+const RULES: &[(&str, &str)] = &[
+    (decoration::RULE, "1.1.1"),
+    (focus::RULE, "2.1.1"),
+    (glyph::RULE, "1.1.1"),
+    (heading::RULE, "1.3.1"),
+    (image::RULE, "1.1.1"),
+    (UNNAMED_CONTROL, "4.1.2"),
+];
 
 /// The roles of controls, as Rune's audit has them, under the names `.role()` takes.
 pub const CONTROLS: &[&str] = &[
@@ -65,13 +82,20 @@ const TEXTS: &[&str] = &["text", "text_static"];
 /// Every finding in `tree`, by place. Code for tests isn't checked.
 pub fn check(tree: &Tree) -> Vec<Finding> {
     let rules = Rules::new(tree);
-    let mut found: Vec<(usize, Finding)> = tree.elements().filter_map(|id| Some((id, rules.unnamed_control(id)?))).collect();
-    // One control that only some way through the code goes on with is one finding, where it begins.
-    let ids: Vec<usize> = found.iter().map(|(id, _)| *id).collect();
-    let later: HashSet<usize> = ids.iter().flat_map(|&id| rules.gone_on_with(id).into_iter().skip(1)).collect();
-    found.retain(|(id, _)| !later.contains(id));
-    found.sort_by_key(|(_, f)| (f.place.file, f.place.bytes.start));
-    found.into_iter().map(|(_, f)| f).collect()
+    let mut all = rules.glyphs();
+    for rule in [Rules::unnamed_control, Rules::focus, Rules::unnamed_image, Rules::heading, Rules::decoration] {
+        let ids = tree.elements().filter(|&id| tree.chains.get(id).is_some_and(|c| !c.test));
+        let mut found: Vec<(usize, Finding)> = ids.filter_map(|id| Some((id, rule(&rules, id)?))).collect();
+        // One element that only some way through the code goes on with is one finding, where it begins.
+        let ids: Vec<usize> = found.iter().map(|(id, _)| *id).collect();
+        let later: HashSet<usize> = ids.iter().flat_map(|&id| rules.gone_on_with(id).into_iter().skip(1)).collect();
+        found.retain(|(id, _)| !later.contains(id));
+        all.extend(found.into_iter().map(|(_, f)| f));
+    }
+    let unexplained = unexplained(tree, &all);
+    all.extend(unexplained);
+    all.sort_by_key(|f| (f.place.file, f.place.bytes.start, f.rule));
+    all
 }
 
 /// A tree, and what the rules ask of it again and again.
@@ -83,15 +107,22 @@ struct Rules<'t> {
     next: Vec<Vec<usize>>,
     /// For each chain, those that are given its element.
     around: Vec<Vec<usize>>,
+    /// For each chain that a function returns, the chains that begin with a call to it.
+    callers: Vec<Vec<usize>>,
 }
 
 impl<'t> Rules<'t> {
     fn new(tree: &'t Tree) -> Rules<'t> {
         let own = tree.functions.iter().filter(|f| f.on_element).map(|f| f.name.as_str()).collect();
-        let mut rules = Rules { tree, own, next: vec![Vec::new(); tree.chains.len()], around: vec![Vec::new(); tree.chains.len()] };
+        let none = || vec![Vec::new(); tree.chains.len()];
+        let mut rules = Rules { tree, own, next: none(), around: none(), callers: none() };
         for (id, chain) in tree.chains.iter().enumerate() {
             if let Start::Element { from, .. } = &chain.start {
                 from.chains.iter().for_each(|&c| add(&mut rules.next, c, id));
+            }
+            if let Start::Function { function: Some(f), .. } = &chain.start {
+                let returned = tree.functions.get(*f).into_iter().flat_map(|f| &f.origins.chains);
+                returned.for_each(|&c| add(&mut rules.callers, c, id));
             }
             let args = chain.calls.iter().flat_map(|c| &c.args);
             args.flat_map(|a| &a.elements).for_each(|&c| add(&mut rules.around, c, id));
@@ -106,9 +137,6 @@ impl<'t> Rules<'t> {
     fn unnamed_control(&self, id: usize) -> Option<Finding> {
         let tree = self.tree;
         let chain = tree.chains.get(id)?;
-        if chain.test {
-            return None;
-        }
         // A function with several ways out: each is judged on its own, and one that is a control without a name counts.
         let ways = match &chain.start {
             Start::Function { function: Some(f), .. } => {
@@ -123,12 +151,92 @@ impl<'t> Rules<'t> {
         if self.in_hidden(id) {
             return None;
         }
-        let message = match pardon(tree, chain, UNNAMED_CONTROL) {
-            Some(true) => return None,
-            Some(false) => format!("`a11y-ok({UNNAMED_CONTROL})` needs a reason: `// a11y-ok({UNNAMED_CONTROL}): why`"),
-            None => format!("this {role} has no name: give it `.label(\"...\")`, or text"),
+        self.finding(id, UNNAMED_CONTROL, "4.1.2", format!("this {role} has no name: give it `.label(\"...\")`, or text"))
+    }
+
+    /// What is wrong with the element of `id`, unless a comment there pardons it.
+    fn finding(&self, id: usize, rule: &'static str, wcag: &'static str, message: String) -> Option<Finding> {
+        found(self.tree, &self.tree.chains.get(id)?.place, rule, wcag, message)
+    }
+
+    /// Everything that is called on the element of `id`, on any way through the code, and the builders it may begin with.
+    /// `None` when a part of that is out of sight.
+    fn whole(&self, id: usize) -> Option<Whole<'t>> {
+        let mut whole = Whole { calls: Vec::new(), builders: Vec::new() };
+        let mut seen = HashSet::new();
+        let mut todo = self.gone_on_with(id);
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let chain = self.tree.chains.get(id)?;
+            let from = self.tree.origins(id);
+            if !from.complete || chain.handed_on || chain.calls.iter().any(|c| self.own.contains(c.name.as_str())) {
+                return None;
+            }
+            if let Start::Builder { name, .. } = &chain.start {
+                whole.builders.push(name);
+            }
+            whole.calls.extend(&chain.calls);
+            todo.extend(from.chains);
+        }
+        Some(whole)
+    }
+
+    /// [`Tree::find`], but `Unknown` when only some way through the code goes on to call `method`:
+    /// `if on { b = b.focusable(true) }`. The chain that does so is judged by itself.
+    fn settled(&self, id: usize, method: &str) -> Found<'t> {
+        let mut found = self.tree.find(id, method);
+        let later = self.gone_on_with(id).into_iter().skip(1).filter_map(|c| self.tree.chains.get(c));
+        if later.flat_map(|c| &c.calls).any(|c| c.name == method) {
+            found.has = Has::Unknown;
+        }
+        found
+    }
+
+    /// The role that the element of `id` is given.
+    fn role(&self, id: usize) -> Role<'t> {
+        let role = self.settled(id, "role");
+        let given = |c: &&'t Call| match c.args.first().map(|a| &a.kind) {
+            Some(ArgKind::Text(role)) => Some(role.as_str()),
+            _ => None,
         };
-        Some(Finding { rule: UNNAMED_CONTROL, wcag: "4.1.2", place: chain.place.clone(), message })
+        match (role.has, role.calls.first().and_then(given)) {
+            (Has::Never, _) => Role::Unset,
+            (Has::Always, Some(first)) if role.calls.iter().all(|c| given(c) == Some(first)) => Role::Is(first),
+            _ => Role::Unknown,
+        }
+    }
+
+    /// Whether nobody hears of the element of `id` by itself: it is hidden, or something around it is hidden or is a
+    /// control, whose content Rune reads as one thing.
+    fn swallowed(&self, id: usize) -> bool {
+        self.within(id, |c| c.name.contains("hidden") || makes_control(c)) || self.hidden(id)
+    }
+
+    /// Whether the element of `id` or something around it is hidden. Unlike [`Rules::in_hidden`] it looks at the callers
+    /// of the functions around it too.
+    fn hidden(&self, id: usize) -> bool {
+        let hides = |c: &Call| c.name.contains("hidden");
+        self.whole(id).is_some_and(|w| w.calls.iter().any(|c| hides(c))) || self.within(id, hides)
+    }
+
+    /// Whether something around the element of `id` has a call that `is` accepts. What is around a call to the function
+    /// that returns it counts too.
+    fn within(&self, id: usize, is: impl Fn(&Call) -> bool) -> bool {
+        let own: HashSet<usize> = self.gone_on_with(id).into_iter().collect();
+        let mut todo: Vec<usize> = own.iter().copied().collect();
+        let mut seen = own.clone();
+        while let Some(id) = todo.pop() {
+            let history = self.tree.history(id).chains;
+            let mut calls = history.iter().filter_map(|&c| self.tree.chains.get(c)).flat_map(|c| &c.calls);
+            if !own.contains(&id) && calls.any(&is) {
+                return true;
+            }
+            let up = [&self.next, &self.around, &self.callers].into_iter().filter_map(|m| m.get(id)).flatten();
+            todo.extend(up.copied().filter(|&c| seen.insert(c)));
+        }
+        false
     }
 
     /// The role of the control that `id` is when it goes on with `way` only, if it is one with no name.
@@ -222,8 +330,7 @@ impl<'t> Rules<'t> {
     fn quiet_call(&self, call: &Call, todo: &mut Vec<usize>) -> bool {
         // Rune trims a name, and a blank one is none: `.label("")`.
         let given_blank = !call.args.is_empty() && call.args.iter().all(blank);
-        let names = NAMING.iter().any(|n| call.name.contains(n)) && !NO_NAME.contains(&call.name.as_str()) && !given_blank;
-        if names || self.own.contains(call.name.as_str()) {
+        if (may_name(call) && !given_blank) || self.own.contains(call.name.as_str()) {
             return false;
         }
         if call.name.starts_with("on_") {
@@ -238,6 +345,51 @@ impl<'t> Rules<'t> {
     }
 }
 
+/// See [`Rules::role`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role<'t> {
+    /// The same literal on every way through the code.
+    Is(&'t str),
+    /// Surely none.
+    Unset,
+    /// It depends, or is out of sight.
+    Unknown,
+}
+
+/// All that is seen of one element: see [`Rules::whole`].
+struct Whole<'t> {
+    calls: Vec<&'t Call>,
+    builders: Vec<&'t str>,
+}
+
+impl Whole<'_> {
+    /// Whether a call has one of `words` in its name.
+    fn has(&self, words: &[&str]) -> bool {
+        self.calls.iter().any(|c| words.iter().any(|w| c.name.contains(w)))
+    }
+
+    /// Whether it surely begins with one of `builders`.
+    fn begins(&self, builders: &[&str]) -> bool {
+        !self.builders.is_empty() && self.builders.iter().all(|b| builders.contains(b))
+    }
+
+    /// Whether a call may give it a name.
+    fn named(&self) -> bool {
+        self.calls.iter().any(|c| may_name(c) && (c.args.is_empty() || !c.args.iter().all(blank)))
+    }
+}
+
+/// Whether `call` is one that names an element, going by its own name.
+fn may_name(call: &Call) -> bool {
+    NAMING.iter().any(|n| call.name.contains(n)) && !NO_NAME.contains(&call.name.as_str())
+}
+
+/// Whether `call` makes what it is called on a control.
+fn makes_control(call: &Call) -> bool {
+    let role = matches!(call.args.first().map(|a| &a.kind), Some(ArgKind::Text(r)) if CONTROLS.contains(&r.as_str()));
+    matches!(call.name.as_str(), "href" | "on_press") || (call.name == "role" && role)
+}
+
 /// Whether an argument is a string literal with nothing in it but white space.
 fn blank(arg: &Arg) -> bool {
     matches!(&arg.kind, ArgKind::Text(t) if t.trim().is_empty())
@@ -249,17 +401,75 @@ fn add(to: &mut [Vec<usize>], at: usize, id: usize) {
     }
 }
 
-/// Whether a comment on the chain's first line, or on the lines right above it, pardons `rule`: `// a11y-ok(rule): why`.
-/// `Some(false)` when it gives no reason.
-fn pardon(tree: &Tree, chain: &Chain, rule: &str) -> Option<bool> {
-    let text = tree.files.get(chain.place.file)?.text.as_str();
-    let lines: Vec<&str> = text.lines().take(chain.place.line).collect();
-    let (own, above) = lines.split_last()?;
-    let above = above.iter().rev().take_while(|l| l.trim_start().starts_with("//"));
-    let mark = format!("a11y-ok({rule})");
-    std::iter::once(own).chain(above).find_map(|line| {
-        let (_, comment) = line.split_once("//")?;
-        let (_, after) = comment.split_once(&mark)?;
-        Some(after.strip_prefix(':').is_some_and(|why| !why.trim().is_empty()))
-    })
+/// A finding at `place`, unless a comment there pardons it.
+fn found(tree: &Tree, place: &Place, rule: &'static str, wcag: &'static str, message: String) -> Option<Finding> {
+    let message = match pardon(tree, place, rule) {
+        Some(true) => return None,
+        Some(false) => needs_a_reason(rule),
+        None => message,
+    };
+    Some(Finding { rule, wcag, place: place.clone(), message })
+}
+
+fn needs_a_reason(rule: &str) -> String {
+    format!("`a11y-ok({rule})` needs a reason: `// a11y-ok({rule}): why`")
+}
+
+/// Whether a comment on the first line of `place`, or on the lines right above it, pardons `rule`:
+/// `// a11y-ok(rule): why`. `Some(false)` when it gives no reason.
+fn pardon(tree: &Tree, place: &Place, rule: &str) -> Option<bool> {
+    let text = tree.files.get(place.file)?.text.as_str();
+    let lines: Vec<&str> = text.lines().take(place.line).collect();
+    marks(&lines).find_map(|(_, line)| reason(line, rule))
+}
+
+/// The last of `lines` and the comments right above it, each with its index: where a mark for that line may stand.
+fn marks<'a>(lines: &'a [&'a str]) -> impl Iterator<Item = (usize, &'a str)> {
+    let mut up = lines.iter().copied().enumerate().rev();
+    up.next().into_iter().chain(up.take_while(|(_, l)| l.trim_start().starts_with("//")))
+}
+
+/// Whether the mark for `rule` in a comment on `line` gives a reason. `None` when there is no such mark.
+fn reason(line: &str, rule: &str) -> Option<bool> {
+    let (_, comment) = line.split_once("//")?;
+    let (_, after) = comment.split_once(&format!("a11y-ok({rule})"))?;
+    Some(after.strip_prefix(':').is_some_and(|why| !why.trim().is_empty()))
+}
+
+/// The marks without a reason that none of `found` is about: they pardon nothing, and still are a mistake. Only a comment
+/// that begins with the mark is one, so that text about it isn't.
+fn unexplained(tree: &Tree, found: &[Finding]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (file, source) in tree.files.iter().enumerate() {
+        let lines: Vec<&str> = source.text.lines().collect();
+        // The lines whose mark is reported already, where it was meant to work.
+        let said: HashSet<usize> = found
+            .iter()
+            .filter(|f| f.place.file == file && f.message == needs_a_reason(f.rule))
+            .flat_map(|f| marks(lines.get(..f.place.line).unwrap_or_default()).map(|(at, _)| at).collect::<Vec<_>>())
+            .collect();
+        let tests = tree.functions.iter().filter(|f| f.place.file == file && f.test).map(|f| &f.place.bytes);
+        let tests: Vec<_> = tests.collect();
+        let views = || tree.chains.iter().filter(|c| c.place.file == file);
+        if views().next().is_some() && views().all(|c| c.test) {
+            continue;
+        }
+        for (at, line) in lines.iter().enumerate().filter(|(at, _)| !said.contains(at)) {
+            let Some(start) = line.find("// a11y-ok(") else { continue };
+            // `lines` leaves out what ends a line, so the place comes from the line itself.
+            let from = line.as_ptr() as usize - source.text.as_ptr() as usize + start;
+            let comment = line.get(start..).unwrap_or_default();
+            if tests.iter().any(|t| t.contains(&from)) {
+                continue;
+            }
+            for &(rule, wcag) in RULES {
+                if comment.starts_with(&format!("// a11y-ok({rule})")) && reason(comment, rule) == Some(false) {
+                    let column = line.get(..start).map_or(1, |before| before.chars().count() + 1);
+                    let place = Place { file, line: at + 1, column, bytes: from..from + comment.len() };
+                    out.push(Finding { rule, wcag, place, message: needs_a_reason(rule) });
+                }
+            }
+        }
+    }
+    out
 }

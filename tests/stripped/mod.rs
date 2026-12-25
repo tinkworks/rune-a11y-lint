@@ -62,7 +62,8 @@ pub(crate) struct Missed {
 /// Takes the names out of the app in `tree` and checks what is left.
 pub(crate) fn check(tree: &Tree) -> Answer {
     let tree = read_files(strip(tree), &Names::default()).expect("the source still parses");
-    let findings = rules::check(&tree);
+    // Other rules find other mistakes in the copy.
+    let findings: Vec<_> = rules::check(&tree).into_iter().filter(|f| f.rule == "unnamed-control").collect();
     let places: HashSet<_> = findings.iter().map(|f| (f.place.file, f.place.bytes.start, f.place.bytes.end)).collect();
     let found = tree.elements().filter(|&id| {
         let p = &tree.chains[id].place;
