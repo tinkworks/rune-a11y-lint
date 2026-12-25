@@ -39,6 +39,7 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 ## Map
 
 - `src/main.rs`: the command line. It must never exit with 0 without having checked something.
+- `src/config.rs`: the file of `--config`. `src/change.rs`: what `--base` asks git.
 - `src/lib.rs`: the reader's interface. rune-i18n-lint and rune-render-lint are to use it: add to it, don't change what is
   there. No type of `syn` in it.
 - `src/tree.rs`: what was read (`Tree`, `Chain`, `Function`, `Hook`) and the questions a rule asks (`find`, `elements`).
@@ -61,8 +62,8 @@ In this order. The full plan and its done-when are in tinkworks/mek#471.
    exit code 2. Built.
 2. The rules, each with a name, its WCAG criterion and a fixture that fails and one that passes. A site that is right on
    purpose carries `// a11y-ok(<rule>): <why>`. Built.
-3. Method names as configuration, with Rune's as the default.
-4. `--base REV`: only what a change adds.
+3. Method names as configuration, with Rune's as the default. Built.
+4. `--base REV`: only what a change adds. Built.
 5. A scoreboard against Rune's `Runtime::a11y_audit` on mek's app, with its rule names (`A11yAuditRule`): every finding here must be one there too, for the
    rules it has: `heading-without-level`, `decoration-not-hidden` and `missing-glyph` aren't among them.
 6. `a11yLint()` in mek, then releases.

@@ -9,6 +9,8 @@ Finds accessibility mistakes in [Rune](https://github.com/anomalyco/rune) views 
 ```bash
 rune-a11y-lint app            # check every .rs file under app/
 rune-a11y-lint app --chains   # list the builder chains it read, one a line
+rune-a11y-lint app --base origin/main      # only what the change adds
+rune-a11y-lint app --config a11y.toml      # with the app's own method names
 ```
 
 A finding is one line: `src/ui.rs:14:16: unnamed-control (WCAG 4.1.2): this button has no name: give it ...`. Code that
@@ -49,6 +51,40 @@ memory, and asks which controls `unnamed-control` then finds.
 A control here is a `.role()` with a control's role, or an `.on_press()`. The others are handed to a function that may
 name them, or hold an element that came in as a parameter. Measured 2026-12-21 on an Apple M3 Max.
 
+### Only what a change adds
+
+`--base REV` compares the working tree with the commit where it left `REV` (their merge base) and reads only the `.rs`
+files under the root that differ, with those that git doesn't know yet. It reports a finding when the change adds the line
+where the element begins, or that of a call on it. It needs `git`, and enough history to hold that commit.
+
+What the other files hold is out of sight, so it says less than a full check, and in one case more:
+
+- `missing-glyph`, and a control that can't take focus, are never reported: a font, or how the app moves the focus, may be set
+  in another file.
+- A mistake that a removed line leaves behind isn't on an added line. It is counted on standard error with the others that
+  aren't shown.
+- A method of the app's own that is defined in a file that wasn't read looks like one of Rune's that gives no name. If it
+  does, name it in the config.
+
+A change that touches no view was not checked, and that is exit code 3, not 0: a job that runs on every change lets 3 pass.
+It takes 19 ms (the median of 41 runs, the slowest 24 ms) on tinkworks/waaagh at `c3eb677`, 857 files, after
+`echo words >> README.md`: a cloud VM with 4 cores of an Intel Xeon at 2.80 GHz, Linux, 2026-12-25, a release build,
+`time rune-a11y-lint . --base HEAD`.
+
+### The app's own method names
+
+The rules know Rune's methods by name. An app that has its own names for them says so in a file given with `--config`:
+
+```toml
+[methods]
+label = ["named", "titled"]   # .named("Save") is read as .label("Save")
+role = ["kind"]
+```
+
+Rune's own names always count too. The methods that can be given names are those a rule reads: `a11y_hidden`, `border`,
+`child`, `children`, `description`, `disabled`, `fill`, `focusable`, `gradient`, `help`, `href`, `inert`, `key`, `label`,
+`level`, `on_press`, `placeholder`, `role` and `shadow`. Any other key, and a file that names nothing, is an error.
+
 ## What it will answer
 
 A full accessibility check of a Rune app builds it, draws each scene and reads the AccessKit tree, so its answer
@@ -62,7 +98,8 @@ anomalyco/rune#10721.
 
 ## The reader
 
-The library reads the chains, and other tools for Rune can use it. `read(root, &Names::default())` gives a `Tree`:
+The library reads the chains, and other tools for Rune can use it. `read(root, &Names::default())` gives a `Tree`, and `read_some` one of only
+the files it is given:
 
 - each **chain**: how it begins (a builder, a function of the tree, a variable, or out of sight), its calls in order,
   each argument with its place, its string literals and the elements in it, and the function around it. A call such as
@@ -101,9 +138,10 @@ cargo build --release
 
 | Code | Means |
 | --- | --- |
-| 0 | Every view was read and no rule found anything (`--chains`: they were listed) |
+| 0 | Every view was read and no rule found anything (`--chains`: they were listed; `--base`: nothing on the lines the change adds) |
 | 1 | At least one finding |
-| 2 | No answer: no `.rs` file, no view in them, or a file that can't be read or parsed. It names each |
+| 2 | No answer: no `.rs` file, no view in them, a file or config that can't be read or parsed, or no answer from `git`. It names each |
+| 3 | `--base` only: the change touches no view, so nothing was checked |
 
 ## License
 

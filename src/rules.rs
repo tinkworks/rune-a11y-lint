@@ -57,6 +57,29 @@ pub const CONTROLS: &[&str] = &[
     "treeitem",
 ];
 
+/// Rune's methods that an app may have its own names for ([`crate::Names::renamed`]): each is read by a rule.
+pub const METHODS: &[&str] = &[
+    "a11y_hidden",
+    "border",
+    "child",
+    "children",
+    "description",
+    "disabled",
+    "fill",
+    "focusable",
+    "gradient",
+    "help",
+    "href",
+    "inert",
+    "key",
+    "label",
+    "level",
+    "on_press",
+    "placeholder",
+    "role",
+    "shadow",
+];
+
 /// A call with one of these in its name may name an element, or take it out of what assistive technology reads.
 const NAMING: &[&str] = &["a11y", "alt", "description", "help", "hidden", "label", "placeholder", "text", "title"];
 
@@ -96,6 +119,27 @@ pub fn check(tree: &Tree) -> Vec<Finding> {
     all.extend(unexplained);
     all.sort_by_key(|f| (f.place.file, f.place.bytes.start, f.rule));
     all
+}
+
+/// The lines that `finding` is about: where its element begins and each call on it, without what is inside it. For a
+/// mark without a reason, the mark's too.
+pub fn lines(tree: &Tree, finding: &Finding) -> Vec<usize> {
+    let mut lines = vec![finding.place.line];
+    if let Some(chain) = tree.chains.iter().find(|c| c.place == finding.place) {
+        let start = match &chain.start {
+            Start::Builder { args, .. } | Start::Function { args, .. } | Start::Unknown { args, .. } => args.as_slice(),
+            Start::Element { .. } => &[],
+        };
+        let args = start.iter().chain(chain.calls.iter().flat_map(|c| &c.args));
+        lines.extend(chain.calls.iter().map(|c| c.place.line));
+        lines.extend(args.filter(|a| a.elements.is_empty()).map(|a| a.place.line));
+    }
+    if finding.message == needs_a_reason(finding.rule) {
+        let text = tree.files.get(finding.place.file).map_or("", |f| f.text.as_str());
+        let above: Vec<&str> = text.lines().take(finding.place.line).collect();
+        lines.extend(marks(&above).map(|(at, _)| at + 1));
+    }
+    lines
 }
 
 /// A tree, and what the rules ask of it again and again.

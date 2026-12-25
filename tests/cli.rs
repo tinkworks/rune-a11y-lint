@@ -211,3 +211,161 @@ fn what_an_app_sets_for_all_its_views_counts() {
     let (code, out, _) = run(&[root]);
     assert_eq!((code, out.as_str()), (Some(0), ""));
 }
+
+/// The place and the rule of each line of `out`, without the file.
+fn found(out: &str) -> Vec<String> {
+    let short = |l: &str| l.split_once(".rs:").and_then(|(_, l)| l.split_once(" (WCAG")).map(|(l, _)| l.to_string());
+    out.lines().map(|l| short(l).unwrap_or_else(|| l.to_string())).collect()
+}
+
+#[test]
+fn a_config_says_what_the_apps_own_names_stand_for() {
+    let with = |file: &str| run(&[file, "--config", "config/a11y.toml"]);
+    let (code, out, err) = with("config/views.rs");
+    assert_eq!((code, out.as_str()), (Some(0), ""), "{err}");
+    let (code, out, _) = run(&["config/views.rs"]);
+    assert_eq!(code, Some(1), "{out}");
+
+    // It isn't silence: what the names stand for is judged.
+    let (code, out, _) = with("config/mistakes.rs");
+    let expected = ["11:15: unnamed-control", "13:15: unnamed-control", "14:15: focus-role-mismatch", "15:15: heading-without-level"];
+    assert_eq!((code, found(&out)), (Some(1), expected.map(String::from).to_vec()));
+    assert_eq!(run(&["config/mistakes.rs"]).1, "", "without the config none of them shows");
+}
+
+#[test]
+fn a_config_that_cannot_be_used_is_no_answer() {
+    let file = scratch("bad-config").join("a11y.toml");
+    let config = file.to_str().expect("UTF-8");
+    let (code, _, err) = run(&["app", "--config", config]);
+    assert!(code == Some(2) && err.contains("a11y.toml: ") && err.contains("nothing was checked"), "{err}");
+    std::fs::write(&file, "[methods]\nlabl = [\"named\"]\n").expect("write a file");
+    let (code, out, err) = run(&["app", "--config", config]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert!(err.contains("a11y.toml:2: no rule reads a method `labl`"), "{err}");
+}
+
+/// A git repository of a test's own.
+struct Repo(PathBuf);
+
+impl Repo {
+    fn new(name: &str) -> Repo {
+        let repo = Repo(scratch(name));
+        repo.git(&["init", "--quiet", "--initial-branch=main"]);
+        repo
+    }
+
+    fn git(&self, args: &[&str]) {
+        let mut git = Command::new("git");
+        // Nothing of the host's: no config, hooks or signing.
+        git.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+        git.args(["-c", "user.name=test", "-c", "user.email=test@example.com"]).args(args).current_dir(&self.0);
+        let out = git.output().expect("run git");
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("make a directory");
+        std::fs::write(path, text).expect("write a file");
+    }
+
+    fn commit(&self) {
+        self.git(&["add", "--all"]);
+        self.git(&["commit", "--quiet", "--message=a change"]);
+    }
+
+    fn check(&self, base: &str) -> (Option<i32>, Vec<String>, String) {
+        self.check_at("app", base)
+    }
+
+    fn check_at(&self, root: &str, base: &str) -> (Option<i32>, Vec<String>, String) {
+        let (code, out, err) = run(&[self.0.join(root).to_str().expect("UTF-8"), "--base", base]);
+        (code, found(&out), err)
+    }
+}
+
+const OLD: &str = "fn view() -> El {\n    col()\n        .child(canvas(old()))\n}\n";
+const NEW: &str = "fn view() -> El {\n    col()\n        .child(canvas(old()))\n        .child(canvas(new()))\n}\n";
+
+#[test]
+fn a_base_reports_only_what_the_change_adds() {
+    let repo = Repo::new("base");
+    repo.write("app/src/ui.rs", OLD);
+    // Were it read, the check would have no answer.
+    repo.write("app/src/untouched.rs", "fn broken(");
+    repo.commit();
+    repo.write("app/src/ui.rs", NEW);
+    repo.commit();
+    let (code, out, err) = repo.check("HEAD~1");
+    assert_eq!((code, out), (Some(1), vec!["4:16: unnamed-image".to_string()]), "{err}");
+    assert!(err.contains("1 findings on lines the change doesn't add"), "{err}");
+    let file = repo.check_at("app/src/ui.rs", "HEAD~1");
+    assert_eq!((file.0, file.1), (Some(1), vec!["4:16: unnamed-image".to_string()]));
+
+    // What isn't committed counts too, and a file that git doesn't know.
+    repo.write("app/src/ui.rs", &NEW.replace("new()", "newer()"));
+    repo.write("app/src/more.rs", OLD);
+    let (code, out, _) = repo.check("HEAD");
+    assert_eq!((code, out), (Some(1), vec!["3:16: unnamed-image".to_string(), "4:16: unnamed-image".to_string()]));
+}
+
+/// Lines that only main has are not this branch's.
+#[test]
+fn a_base_that_moved_on_adds_nothing() {
+    let repo = Repo::new("moved-on");
+    repo.write("app/src/ui.rs", NEW);
+    repo.commit();
+    repo.git(&["switch", "--quiet", "--create", "work"]);
+    repo.write("app/src/other.rs", "fn other() -> El { col().child(text(\"Hi\")) }\n");
+    repo.commit();
+    repo.git(&["switch", "--quiet", "main"]);
+    repo.write("app/src/ui.rs", OLD);
+    repo.commit();
+    repo.git(&["switch", "--quiet", "work"]);
+    let (code, out, err) = repo.check("main");
+    assert_eq!((code, out), (Some(0), vec![]), "{err}");
+}
+
+/// rustfmt gives each call its own line, so a mistake may come with a line that isn't its element's first.
+#[test]
+fn a_call_added_to_an_old_element_counts() {
+    let repo = Repo::new("added-call");
+    let view = |role: &str| format!("fn view() -> El {{\n    col().child(\n        row()\n            .key(\"a\"){role},\n    )\n}}\n");
+    repo.write("app/src/ui.rs", &view(""));
+    repo.commit();
+    repo.write("app/src/ui.rs", &view("\n            .role(\"heading\")"));
+    let (code, out, _) = repo.check("HEAD");
+    assert_eq!((code, out), (Some(1), vec!["3:9: heading-without-level".to_string()]));
+}
+
+/// A font may be named in a file that wasn't read, so nothing is said about a glyph.
+#[test]
+fn what_other_files_may_say_is_out_of_sight() {
+    let repo = Repo::new("out-of-sight");
+    repo.write("app/src/ui.rs", "\n");
+    repo.commit();
+    let view = "fn view() -> El { col().child(text(\"\\u{f013}\")).child(el().role(\"switch\").label(\"On\")) }\n";
+    repo.write("app/src/ui.rs", view);
+    let (code, out, err) = repo.check("HEAD");
+    assert_eq!((code, out), (Some(0), vec![]), "{err}");
+    assert!(err.contains("weren't checked"), "{err}");
+}
+
+#[test]
+fn a_change_without_a_view_is_not_a_pass() {
+    let repo = Repo::new("no-view");
+    repo.write("app/src/ui.rs", OLD);
+    repo.commit();
+    repo.write("README.md", "words");
+    repo.write("app/src/lib.rs", "fn main() {}\n");
+    repo.write("app/target/made.rs", OLD);
+    let (code, out, err) = repo.check("HEAD");
+    assert_eq!((code, out), (Some(3), vec![]), "{err}");
+    assert!(err.contains("touches no view") && err.contains("nothing was checked"), "{err}");
+
+    let (code, out, err) = repo.check("no-such-commit");
+    assert_eq!((code, out), (Some(2), vec![]));
+    assert!(err.contains("git: ") && err.contains("no-such-commit") && err.contains("nothing was checked"), "{err}");
+    assert_eq!(repo.check_at("no-such-directory", "HEAD").0, Some(2));
+}

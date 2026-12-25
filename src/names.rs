@@ -1,6 +1,6 @@
 //! Which calls make an element: Rune's builders by name, and the tree's own functions by their return type.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
@@ -22,6 +22,9 @@ pub struct Names {
     /// Methods of an element that other types have too, such as `label`. A call to one with an argument is listed
     /// where its start can't be seen, but what it is called on isn't taken for an element.
     pub shared: BTreeSet<String>,
+    /// The app's own names for the library's methods, each with the one it stands for: `named` for `label`. A call to
+    /// `.named(..)` is then read as `.label(..)`, also where the tree has a method `named` itself.
+    pub renamed: BTreeMap<String, String>,
 }
 
 const BUILDERS: &[&str] = &[
@@ -79,11 +82,24 @@ const SHARED: &[&str] = &["description", "description_static", "help", "key", "l
 impl Default for Names {
     fn default() -> Self {
         let set = |names: &[&str]| names.iter().map(|n| (*n).to_string()).collect();
-        Names { library: "rune".into(), element: "El".into(), builders: set(BUILDERS), methods: set(METHODS), shared: set(SHARED) }
+        Names {
+            library: "rune".into(),
+            element: "El".into(),
+            builders: set(BUILDERS),
+            methods: set(METHODS),
+            shared: set(SHARED),
+            renamed: BTreeMap::new(),
+        }
     }
 }
 
 impl Names {
+    /// The library's name for the method written as `written`.
+    pub(crate) fn method(&self, written: &syn::Ident) -> String {
+        let written = written.to_string();
+        self.renamed.get(&written).cloned().unwrap_or(written)
+    }
+
     /// What `ty` says about elements.
     pub(crate) fn returns(&self, ty: &syn::ReturnType) -> Returns {
         let syn::ReturnType::Type(_, ty) = ty else { return Returns::Other };

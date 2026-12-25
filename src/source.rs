@@ -49,6 +49,22 @@ pub fn read(root: &Path, names: &Names) -> Result<Tree, Failure> {
         Err(e) => causes.push(format!("{}: {e}", root.display())),
     }
     paths.sort();
+    load(root, paths, causes, names)
+}
+
+/// [`read`] on only these files under `root`, for a caller that knows which ones matter. Those in a directory that
+/// [`read`] leaves out are left out here too. What the others hold is out of sight: [`Tree::partial`].
+pub fn read_some(root: &Path, paths: Vec<PathBuf>, names: &Names) -> Result<Tree, Failure> {
+    let mut paths = paths;
+    paths.retain(|p| !in_skipped(p.strip_prefix(root).unwrap_or(p)));
+    paths.sort();
+    if paths.is_empty() {
+        return Ok(Tree { partial: true, ..Tree::default() });
+    }
+    load(root, paths, Vec::new(), names).map(|tree| Tree { partial: true, ..tree })
+}
+
+fn load(root: &Path, paths: Vec<PathBuf>, mut causes: Vec<String>, names: &Names) -> Result<Tree, Failure> {
     let mut files = Vec::new();
     for path in paths {
         match std::fs::read(&path).map(String::from_utf8) {
@@ -66,6 +82,22 @@ pub fn read(root: &Path, names: &Names) -> Result<Tree, Failure> {
     on_a_thread(root, files, names)
 }
 
+/// Whether the directory `name` is left out. Under `src`, these names are modules.
+fn skipped(name: &str, in_src: bool) -> bool {
+    name.starts_with('.') || (!in_src && matches!(name, "target" | "vendor" | "node_modules"))
+}
+
+/// Whether the file at `path`, from the tree's root, is in a directory that is left out.
+fn in_skipped(path: &Path) -> bool {
+    let mut in_src = false;
+    path.parent().into_iter().flat_map(Path::iter).any(|dir| {
+        let name = dir.to_string_lossy();
+        let skip = skipped(&name, in_src);
+        in_src |= name == "src";
+        skip
+    })
+}
+
 fn list(dir: &Path, in_src: bool, paths: &mut Vec<PathBuf>, causes: &mut Vec<String>) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -81,9 +113,7 @@ fn list(dir: &Path, in_src: bool, paths: &mut Vec<PathBuf>, causes: &mut Vec<Str
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if kind.is_dir() {
-            // Under `src`, these names are modules.
-            let skipped = name.starts_with('.') || (!in_src && matches!(name.as_str(), "target" | "vendor" | "node_modules"));
-            if !skipped {
+            if !skipped(&name, in_src) {
                 list(&path, in_src || name == "src", paths, causes);
             }
         } else if path.extension().is_some_and(|e| e == "rs") && !(kind.is_symlink() && path.is_dir()) {
