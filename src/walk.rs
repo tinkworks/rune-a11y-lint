@@ -16,7 +16,8 @@ use syn::{Block, Expr, Lit, Member, Pat, Stmt, Token};
 
 use crate::names::{self, Called, Here, Imports, Known, Module, Names, Table, TestModules, test_only};
 use crate::tree::{
-    Arg, ArgKind, Call, Chain, File, Function, Given, Hook, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree, Unread, Within,
+    Arg, ArgKind, Based, Call, Chain, File, Function, Given, Hook, Kind, Origins, Param, Parent, Place, Returns, Start, Text, Tree, Unread,
+    UnseenCall, Within,
 };
 
 fn module(root: &Path, file: &File) -> Module {
@@ -537,6 +538,14 @@ fn last(mut e: &Expr) -> Span {
     }
 }
 
+/// A field's name; for one of a tuple struct, its number.
+fn field_name(field: &Member) -> String {
+    match field {
+        Member::Named(name) => name.to_string(),
+        Member::Unnamed(index) => index.index.to_string(),
+    }
+}
+
 /// The one name that `let pat` brings into sight.
 fn pat_name(pat: &Pat) -> Option<String> {
     match pat {
@@ -1053,6 +1062,15 @@ impl Walker<'_> {
                 for f in &s.fields {
                     self.hook(owner.clone(), &f.member, &f.expr);
                 }
+                if let Some(base) = &s.rest {
+                    self.tree.based.push(Based {
+                        owner,
+                        place: self.place(first(e), last(e)),
+                        base: self.place(first(base), last(base)),
+                        fields: s.fields.iter().map(|f| field_name(&f.member)).collect(),
+                        test: self.in_test(),
+                    });
+                }
                 visit::visit_expr(self, e);
                 Value::default()
             }
@@ -1343,10 +1361,7 @@ impl Walker<'_> {
             }
             _ => (Given::OutOfSight, None),
         };
-        let field = match field {
-            Member::Named(name) => name.to_string(),
-            Member::Unnamed(index) => index.index.to_string(),
-        };
+        let field = field_name(field);
         let place = self.place(first(e), last(e));
         let hook = Hook { owner, field, place, function, given, test: self.in_test() };
         if matches!(given, Given::Closure | Given::Function) {
@@ -1428,6 +1443,7 @@ impl Walker<'_> {
     fn call(&mut self, c: &syn::ExprCall, kept: bool) -> Value {
         let (open, close) = (c.paren_token.span.open(), c.paren_token.span.close());
         let Expr::Path(p) = &*c.func else {
+            self.unseen_call(c, None);
             self.visit_expr(&c.func);
             self.plain_args(&c.args, None, false);
             return Value::default();
@@ -1436,6 +1452,11 @@ impl Walker<'_> {
             Called::Builder(name) => Start::Builder { name, args: Vec::new() },
             Called::Function(name, function) => Start::Function { name, function, args: Vec::new() },
             Called::Other => {
+                // A closure in sight is known to give no element.
+                let held = p.path.get_ident().map(ToString::to_string);
+                if let Some(name) = held.filter(|n| self.variable(n).is_some_and(|v| v.closure.is_none())) {
+                    self.unseen_call(c, Some(name));
+                }
                 let wraps = wraps(&p.path);
                 let texts = self.plain_args(&c.args, p.path.segments.last().map(|s| s.ident.to_string()), kept && wraps);
                 return if wraps || converts(&p.path) { Value::text(texts) } else { Value::default() };
@@ -1445,6 +1466,12 @@ impl Walker<'_> {
         self.start_args(id, &c.args, open, close);
         self.end(id, close);
         Value::chain(id)
+    }
+
+    fn unseen_call(&mut self, c: &syn::ExprCall, name: Option<String>) {
+        let place = self.place(first(&c.func), c.paren_token.span.close());
+        let call = UnseenCall { place, name, function: self.function, parent: self.parent, test: self.in_test() };
+        self.tree.unseen_calls.push(call);
     }
 
     /// The arguments of something that makes no element. Gives the string literals they may be.
@@ -1533,6 +1560,7 @@ impl Walker<'_> {
             self.start_args(id, &c.args, c.paren_token.span.open(), c.paren_token.span.close());
             return self.unknown(id, calls, strong);
         }
+        let unseen = self.tree.unseen_calls.len();
         let v = self.keep(root, kept && end == 0);
         // The chain that the first call goes on with, if its element was only just made.
         if v.element {
@@ -1554,6 +1582,10 @@ impl Walker<'_> {
         }
         self.hand_on(&v);
         if unknown {
+            // `(s.make)().key("save")`: the call begins this chain, so it isn't one that is no chain.
+            if let Expr::Call(_) = root {
+                self.tree.unseen_calls.remove(unseen);
+            }
             let id = self.begin(e.span(), Start::Unknown { name: None, args: Vec::new() });
             return self.unknown(id, calls, strong);
         }
