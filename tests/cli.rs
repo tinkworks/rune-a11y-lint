@@ -89,7 +89,16 @@ app/src/surfaces/mod.rs:4:5: line: row .key .role .focusable .child .on_press
 app/src/surfaces/mod.rs:4:60: line: text
 "
     );
-    assert_eq!(err, "11 chains in 2 files, 0 with a start out of sight; 0 macros not read\n");
+    assert_eq!(err, "11 chains in 2 files, 0 with a start out of sight; 0 other calls out of sight; 0 macros not read\n");
+}
+
+#[test]
+fn calls_out_of_sight_are_counted() {
+    let (code, _, err) = run(&["unseen", "--chains"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (Some(0), "5 chains in 1 files, 1 with a start out of sight; 4 other calls out of sight; 0 macros not read\n")
+    );
 }
 
 #[test]

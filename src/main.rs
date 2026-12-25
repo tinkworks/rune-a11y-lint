@@ -89,9 +89,10 @@ fn main() -> ExitCode {
     }
     let unseen = tree.chains.iter().filter(|c| matches!(c.start, Start::Unknown { .. })).count();
     eprintln!(
-        "{} chains in {} files, {unseen} with a start out of sight; {} macros not read",
+        "{} chains in {} files, {unseen} with a start out of sight; {} other calls out of sight; {} macros not read",
         tree.chains.len(),
         tree.files.len(),
+        tree.unseen_calls.len(),
         tree.unread.len()
     );
     if findings.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(FOUND) }

@@ -445,6 +445,61 @@ fn a_field_given_a_function_out_of_sight_is_a_hook() {
     assert_eq!(lines(&t.other_hooks), [(true, 23), (true, 24), (true, 25), (true, 26)]);
 }
 
+/// The cases of tinkworks/rune-a11y-lint#22.
+fn unseen() -> Tree {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unseen");
+    crate::read(&root, &Names::default()).expect("the fixture parses")
+}
+
+#[test]
+fn a_call_whose_function_is_out_of_sight_is_listed() {
+    let t = unseen();
+    // The chain, call and argument that each is written in.
+    let seen: Vec<_> = t
+        .unseen_calls
+        .iter()
+        .map(|c| {
+            let of = c.function.map(|f| t.functions[f].name.as_str());
+            (t.text(&c.place), c.name.as_deref(), of, c.parent.map(|p| (p.chain, p.call, p.arg)), c.test)
+        })
+        .collect();
+    let list = Some("list");
+    let expected = [
+        ("(s.make)()", None, list, Some((1, Some(0), 0)), false),
+        ("make()", Some("make"), list, Some((1, Some(1), 0)), false),
+        ("given(1)", Some("given"), list, None, false),
+        ("given(2)", Some("given"), Some("in_a_test"), None, true),
+    ];
+    assert_eq!(seen, expected);
+    // One that begins a chain is that chain's start, and isn't listed twice.
+    let (_, c) = keyed(&t, "made");
+    assert!(unknown(c), "{c:?}");
+}
+
+#[test]
+fn a_call_in_a_call_out_of_sight_is_listed_too() {
+    let t = one("fn view(f: F) -> El { (f(1))(f(2)).key(\"a\"); (|| 1)(); row() }");
+    assert_eq!(t.unseen_calls.iter().map(|c| t.text(&c.place)).collect::<Vec<_>>(), ["f(1)", "f(2)", "(|| 1)()"]);
+}
+
+#[test]
+fn a_struct_s_base_is_said() {
+    let t = unseen();
+    let seen: Vec<_> = t
+        .based
+        .iter()
+        .map(|b| (b.owner.as_deref(), b.place.line, t.text(&b.base), b.fields.iter().map(String::as_str).collect::<Vec<_>>(), b.test))
+        .collect();
+    let of = Some("AppSpec");
+    let expected = [
+        (of, 23, "AppSpec::default()", vec!["title"], false),
+        (of, 24, "base", vec!["title", "poll"], false),
+        (Some("Pair"), 31, "pair()", vec!["0"], true),
+    ];
+    assert_eq!(seen, expected);
+    assert!(t.text(&t.based[1].place).starts_with("AppSpec {") && t.text(&t.based[1].place).ends_with("..base }"));
+}
+
 #[test]
 fn a_string_that_only_decides_is_no_text() {
     let t = one(

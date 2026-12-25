@@ -161,8 +161,14 @@ the files it is given:
   (`AppSpec { poll: Some(poll), .. }`) or by an assignment (`spec.poll = Some(poll)`). A field given anything else there
   is in **other hooks**, as out of sight (another crate's function, a name several functions share, a variable that
   holds no closure, a call) or as no function (a literal, `None`, a struct, array, tuple or range; an array or tuple may
-  still hold functions). In neither list are fields set by a struct's base (`..base()`), by a destructuring assignment
-  (`(s.a, s.b) = ..`) or by a method;
+  still hold functions);
+- **based**: each struct literal with a base (`AppSpec { title: "x", ..base() }`), with the fields it sets itself. The base
+  may set any other, and what it sets isn't followed;
+- not read: a field changed by a method (`spec.set_poll(..)`), by a compound assignment (`spec.n += 1`) or by a
+  destructuring one (`(s.a, s.b) = ..`). Nothing in the tree says that it was;
+- **unseen calls**: those that may give an element and are no chain, because what is called is a field (`(s.make)()`), a
+  parameter, or a variable that holds no closure in sight, each with the argument it is written in. A function or method
+  that the tree doesn't have (`other_crate::make()`, `s.make()`) isn't listed. The command prints how many there are;
 - **unread** macros: those whose arguments aren't Rust expressions. The command prints how many there are.
 
 It knows names, not types: a builder is a function of Rune's by its name and import, a helper is a function of the tree

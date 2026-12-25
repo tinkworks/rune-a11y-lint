@@ -242,10 +242,48 @@ pub struct Unread {
     pub builds: bool,
 }
 
+/// A call that is no chain because the function it runs can't be seen, so it may give an element: `(s.make)()`, or
+/// `make()` where `make` is a parameter, or a variable that holds no closure in sight. One that begins a chain is that
+/// chain's [`Start::Unknown`] instead. A function or method that the tree doesn't have (`other_crate::make()`,
+/// `s.make()`) isn't listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnseenCall {
+    /// The whole call.
+    pub place: Place,
+    /// The variable that is called, if it is one.
+    pub name: Option<String>,
+    /// The function around it, an index into [`Tree::functions`].
+    pub function: Option<usize>,
+    /// The nearest chain it is written inside an argument of. `None` for one held by a variable first
+    /// (`let a = make(); col().child(a)`).
+    pub parent: Option<Parent>,
+    /// Whether it is only compiled for tests.
+    pub test: bool,
+}
+
+/// A struct literal that takes the rest of its fields from a base: `AppSpec { title: "x", ..AppSpec::default() }`. The
+/// base may set any field that isn't in [`Based::fields`], and which ones it sets isn't followed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Based {
+    /// The struct's name.
+    pub owner: Option<String>,
+    /// The whole literal.
+    pub place: Place,
+    /// The base, without the `..`.
+    pub base: Place,
+    /// The fields that the literal sets itself, named as in [`Hook::field`]. Each is a [`Hook`] too.
+    pub fields: Vec<String>,
+    /// Whether it is only compiled for tests.
+    pub test: bool,
+}
+
 /// What a struct's field is given, in a struct literal (`AppSpec { poll: Some(poll), .. }`) or by an assignment
 /// (`spec.poll = Some(|s, _, _| ..)`): in [`Tree::hooks`] when it is a closure or a function of the tree, else in
-/// [`Tree::other_hooks`]. [`Hook::given`] says which it is. Fields set by a struct's base (`..base()`), by a
-/// destructuring assignment (`(s.a, s.b) = ..`) or by a method are in neither.
+/// [`Tree::other_hooks`]. [`Hook::given`] says which it is. Not in either are fields set by a
+/// struct's base (`..base()`), whose literal is in [`Tree::based`], and those changed by a destructuring assignment
+/// (`(s.a, s.b) = ..`), a compound one (`s.n += 1`) or a method (`s.set_poll(..)`), which leave no trace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Hook {
@@ -289,10 +327,14 @@ pub struct Tree {
     /// By file, then as they are written.
     pub chains: Vec<Chain>,
     pub unread: Vec<Unread>,
+    /// The calls that may give an element and are no chain, by file.
+    pub unseen_calls: Vec<UnseenCall>,
     /// The fields given a closure written there or a function of the tree: [`Given::Closure`] or [`Given::Function`].
     pub hooks: Vec<Hook>,
     /// The fields given anything else: [`Given::OutOfSight`] or [`Given::NoFunction`]. [`Hook`] says what is in neither.
     pub other_hooks: Vec<Hook>,
+    /// The struct literals with a base, which may set more fields than the two lists have.
+    pub based: Vec<Based>,
 }
 
 /// Whether an element had a call.
