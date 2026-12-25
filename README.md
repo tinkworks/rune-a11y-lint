@@ -151,7 +151,9 @@ the files it is given:
   its re-export or in another crate, and a string changed in place (`push_str`) give none;
 - whether it goes into another element as it is (`used`), or is **handed on** to a function, a tuple or a struct, where
   more may happen to it. Then no rule reports it. A list in a variable is followed if it is only filled and given to
-  `.children()`;
+  `.children()`. An element given to a function that gives it back on every way out, with nothing done to it but calls
+  (`fn ring(e: El) -> El { e.focus_ring(..) }`), is followed too: the call says where it came from (`given`), and `calls`
+  has the function's calls with its own;
 - what it stands **within**: `if` and its condition, `else`, a `match` arm, a loop, a closure and what that is given to;
 - each **function**, method and closure held by a variable, with its parameters, whether it returns an element, and the
   chains it returns;

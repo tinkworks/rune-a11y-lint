@@ -343,6 +343,77 @@ fn what_is_handed_on_is_not_known_whole() {
     }
 }
 
+/// The chains of `view`, which gives `row().key("k")` to the function `ring` with this signature and body.
+fn given_to(ring: &str) -> Tree {
+    one(&format!("fn ring{ring}\nfn view() -> El {{ col().child(ring(row().key(\"k\"), 1).key(\"after\")) }}"))
+}
+
+#[test]
+fn a_helper_that_only_adds_calls_goes_on_with_what_it_is_given() {
+    for (ring, label) in [
+        ("(e: El, n: u8) -> El { e }", Has::Never),
+        ("(e: El, n: u8) -> El { e.px(n).label(\"x\") }", Has::Always),
+        ("(mut e: El, n: u8) -> El { let w = n + 1; e = e.label(\"x\"); let b = e.px(w); b }", Has::Always),
+        ("(e: El, n: u8) -> El { if n > 1 { e.label(\"x\") } else { e } }", Has::Sometimes),
+        ("(e: El, n: u8) -> El { if n > 1 { e.label(\"x\") } else { e.label(\"y\") } }", Has::Always),
+        ("(e: El, n: u8) -> El { if n > 1 { return e.px(1.0); } e.label(\"x\") }", Has::Sometimes),
+        ("(mut e: El, n: u8) -> El { if n > 1 { e = e.label(\"x\"); } e.px(1.0) }", Has::Sometimes),
+        ("(e: El, n: Option<u8>) -> El { let Some(n) = n else { return e }; e.label(n) }", Has::Sometimes),
+        (
+            "(e: El, n: u8) -> El { match n { 1 => e.label(\"x\"), n if n > 3 => { e.label(\"y\") } _ => e.px(1.0).label(\"z\") } }",
+            Has::Always,
+        ),
+    ] {
+        let t = given_to(ring);
+        let ((given, k), (call, after)) = (keyed(&t, "k"), keyed(&t, "after"));
+        assert_eq!((after.given.as_ref().map(|g| (g.chains.as_slice(), g.complete))), Some(([given].as_slice(), true)), "{ring}");
+        assert!(!k.handed_on && !k.used && t.elements().any(|e| e == call) && t.history(call).complete, "{ring}");
+        assert_eq!((t.find(call, "label").has, t.find(call, "role").has), (label, Has::Never), "{ring}");
+    }
+}
+
+#[test]
+fn a_helper_that_does_more_is_handed_the_element() {
+    for ring in [
+        "(e: El, n: u8) -> El { row().child(e) }",
+        "(e: El, n: u8) -> El { keep(e.clone()); e }",
+        "(e: El, n: u8) -> El { e.clone() }",
+        "(e: El, n: u8) -> El { log!(e); e }",
+        "(e: El, n: u8) -> El { println!(\"{e:?}\"); e }",
+        "(e: El, n: u8) -> El { if n > 1 { return row(); } e }",
+        "(e: El, n: u8) -> El { if n > 1 { e } else { row() } }",
+        "(e: El, n: u8) -> El { let e = row(); e }",
+        "(e: El, n: Option<El>) -> El { match n { Some(e) => e, None => e } }",
+        "(e: El, n: u8) -> El { let f = || e.label(\"x\"); f() }",
+        "(e: El, n: u8) -> El { for _ in 0..n { e = e.label(\"x\"); } e }",
+        "(e: El, n: u8) -> El { e.set_label(\"x\"); e }",
+        "(e: El, n: u8) -> El { e.child(S { e }.b) }",
+        "(e: El, n: u8) -> El { named(e) }",
+        "(e: &mut El, n: u8) -> &mut El { e.label(\"x\") }",
+        "(e: El, n: u8) -> Option<El> { Some(e) }",
+        "(n: u8, e: El) -> El { e }",
+    ] {
+        let t = given_to(ring);
+        let (_, k) = keyed(&t, "k");
+        assert!(k.handed_on, "{ring}");
+    }
+}
+
+#[test]
+fn each_call_to_a_helper_is_about_its_own_element() {
+    let t = one("impl Theme { fn ring(&self, n: u8, e: El) -> El { e.px(n) } }
+    fn view(s: &S) -> El {
+        let mut b = row().key(\"b\");
+        if s.on { b = s.theme.ring(1, b); }
+        col().child(b.key(\"end\")).child(s.theme.ring(2, col().role(\"tab\")).key(\"tab\"))
+    }");
+    let (end, tab) = (keyed(&t, "end").0, keyed(&t, "tab").0);
+    assert_eq!((t.find(end, "role").has, t.find(tab, "role").has), (Has::Never, Has::Always));
+    assert_eq!((t.find(end, "px").has, t.find(tab, "px").has), (Has::Sometimes, Has::Always));
+    assert_eq!(t.calls(tab).map(|c| c.name.as_str()).collect::<Vec<_>>(), ["px", "key"], "the helper's calls run first");
+    assert!(t.history(end).complete && !keyed(&t, "b").1.handed_on);
+}
+
 #[test]
 fn a_child_is_known_whole_however_it_is_given() {
     for child in [

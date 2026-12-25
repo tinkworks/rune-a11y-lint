@@ -132,3 +132,27 @@ fn used() -> El {
     // The caller names every way out.
     col().child(way(1)).child(early(true)).child(early(false).label("Save"))
 }
+
+// The helper names it, on every way out or on one.
+fn titled(e: El, title: &str) -> El {
+    let e = e.focus_ring(2.0, 0.0, rune::Color::BLACK);
+    e.label(title)
+}
+
+fn perhaps_titled(e: El, title: Option<&str>) -> El {
+    let Some(title) = title else { return e };
+    e.label(title)
+}
+
+// More than calls is done to it, so it is handed on.
+fn boxed(e: El) -> El {
+    row().label("Box").child(e)
+}
+
+fn wrapped() -> El {
+    let icon = || icon(CHECK, 16.0).a11y_hidden();
+    col()
+        .child(titled(row().role("button").on_press(go).child(icon()), "Done"))
+        .child(perhaps_titled(row().role("button").on_press(go).child(icon()), None))
+        .child(boxed(row().role("button").on_press(go).child(icon())))
+}
